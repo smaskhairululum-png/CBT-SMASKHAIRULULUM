@@ -1,0 +1,500 @@
+import React, { useState } from 'react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Power,
+  ExternalLink,
+  Calendar,
+  Clock,
+  ShieldAlert,
+  Link2,
+  CheckCircle2,
+  AlertCircle,
+} from 'lucide-react';
+import { apiRequest, formatDateID } from '../../lib/api';
+import { Modal } from './AdminCrudTabs';
+
+export default function AdminExamsTab({ exams, classes, teachers, subjects, onRefresh }) {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+
+  const today = new Date().toISOString().slice(0, 10);
+  const emptyForm = {
+    exam_code: '',
+    title: '',
+    subject_id: subjects[0]?.id ? String(subjects[0].id) : '',
+    teacher_id: teachers[0]?.id ? String(teachers[0].id) : '',
+    exam_date: today,
+    start_time: '07:30',
+    end_time: '12:00',
+    duration_minutes: 90,
+    google_form_url: '',
+    is_active: true,
+    max_violations: 3,
+    auto_finish_on_timeout: true,
+    require_fullscreen: true,
+    instructions: '',
+    class_ids: classes.map((c) => c.id),
+  };
+
+  const [form, setForm] = useState(emptyForm);
+
+  function openCreate() {
+    setEditing(null);
+    setForm({
+      ...emptyForm,
+      exam_code: `UJN-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+      subject_id: subjects[0]?.id ? String(subjects[0].id) : '',
+      teacher_id: teachers[0]?.id ? String(teachers[0].id) : '',
+      class_ids: classes[0]?.id ? [classes[0].id] : [],
+    });
+    setModalOpen(true);
+  }
+
+  function openEdit(ex) {
+    setEditing(ex);
+    setForm({
+      exam_code: ex.exam_code,
+      title: ex.title,
+      subject_id: String(ex.subject_id),
+      teacher_id: String(ex.teacher_id),
+      exam_date: ex.exam_date,
+      start_time: ex.start_time,
+      end_time: ex.end_time,
+      duration_minutes: ex.duration_minutes,
+      google_form_url: ex.google_form_url,
+      is_active: Boolean(ex.is_active),
+      max_violations: ex.max_violations,
+      auto_finish_on_timeout: Boolean(ex.auto_finish_on_timeout),
+      require_fullscreen: Boolean(ex.require_fullscreen),
+      instructions: ex.instructions || '',
+      class_ids: (ex.classes || []).map((c) => c.id),
+    });
+    setModalOpen(true);
+  }
+
+  function toggleClass(cid) {
+    setForm((prev) => {
+      const exists = prev.class_ids.includes(cid);
+      return {
+        ...prev,
+        class_ids: exists ? prev.class_ids.filter((id) => id !== cid) : [...prev.class_ids, cid],
+      };
+    });
+  }
+
+  async function handleSave(e) {
+    e.preventDefault();
+    setFeedback(null);
+    if (!form.class_ids.length) {
+      setFeedback({ type: 'err', text: 'Pilih minimal satu kelas peserta ujian.' });
+      return;
+    }
+    try {
+      const payload = {
+        ...form,
+        subject_id: Number(form.subject_id),
+        teacher_id: Number(form.teacher_id),
+        duration_minutes: Number(form.duration_minutes),
+        max_violations: Number(form.max_violations),
+      };
+      if (editing) {
+        await apiRequest(`/api/admin/exams/${editing.id}`, { method: 'PUT', tokenType: 'admin', body: payload });
+        setFeedback({ type: 'ok', text: 'Jadwal ujian berhasil diperbarui.' });
+      } else {
+        await apiRequest('/api/admin/exams', { method: 'POST', tokenType: 'admin', body: payload });
+        setFeedback({ type: 'ok', text: 'Ujian baru berhasil dibuat dan URL embed Google Forms divalidasi.' });
+      }
+      setModalOpen(false);
+      onRefresh();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err.message });
+    }
+  }
+
+  async function handleToggle(ex) {
+    try {
+      await apiRequest(`/api/admin/exams/${ex.id}/toggle`, { method: 'PATCH', tokenType: 'admin' });
+      onRefresh();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err.message });
+    }
+  }
+
+  async function handleDelete(ex) {
+    if (!window.confirm(`Hapus ujian "${ex.title}" beserta seluruh riwayat sesinya?`)) return;
+    try {
+      await apiRequest(`/api/admin/exams/${ex.id}`, { method: 'DELETE', tokenType: 'admin' });
+      onRefresh();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err.message });
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-extrabold text-white">Manajemen Ujian &amp; Integrasi Google Forms</h2>
+          <p className="text-xs text-slate-400">
+            Atur jadwal, kelas peserta, durasi, batas pelanggaran, dan URL embed Google Forms.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={openCreate}
+          className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Buat Ujian Baru</span>
+        </button>
+      </div>
+
+      {feedback && (
+        <div
+          className={`p-3 rounded-xl text-xs flex items-center gap-2 border ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          {feedback.type === 'ok' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+        {exams.map((ex) => (
+          <div key={ex.id} className="glass-card rounded-2xl p-5 space-y-4 flex flex-col justify-between">
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 font-mono-timer text-[11px] font-bold border border-cyan-500/30">
+                      {ex.exam_code}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                        ex.is_active
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-slate-700/40 text-slate-400 border-slate-600/40'
+                      }`}
+                    >
+                      {ex.is_active ? 'Aktif' : 'Tidak Aktif'}
+                    </span>
+                  </div>
+                  <h3 className="text-base font-extrabold text-white">{ex.title}</h3>
+                  <p className="text-xs text-slate-400">
+                    {ex.subject_name} &bull; Guru: <strong className="text-slate-200">{ex.teacher_name}</strong>
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleToggle(ex)}
+                    title={ex.is_active ? 'Nonaktifkan ujian' : 'Aktifkan ujian'}
+                    className={`p-1.5 rounded-lg border cursor-pointer ${
+                      ex.is_active
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                    }`}
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openEdit(ex)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(ex)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-rose-400 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-[11px]">
+                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
+                  <span className="text-slate-500 flex items-center gap-1">
+                    <Calendar className="w-3 h-3 text-cyan-400" /> Tanggal
+                  </span>
+                  <span className="text-slate-200 font-semibold block mt-0.5 truncate">
+                    {formatDateID(ex.exam_date)}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
+                  <span className="text-slate-500 flex items-center gap-1">
+                    <Clock className="w-3 h-3 text-cyan-400" /> Waktu / Durasi
+                  </span>
+                  <span className="text-slate-200 font-mono-timer font-semibold block mt-0.5">
+                    {ex.start_time}–{ex.end_time} ({ex.duration_minutes}m)
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800">
+                  <span className="text-slate-500 flex items-center gap-1">
+                    <ShieldAlert className="w-3 h-3 text-amber-400" /> Batas Pelanggaran
+                  </span>
+                  <span className="text-amber-300 font-semibold block mt-0.5">
+                    Maks. {ex.max_violations}x {ex.require_fullscreen ? '(FS)' : ''}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-400 mr-1">Kelas Peserta:</span>
+                {(ex.classes || []).map((c) => (
+                  <span
+                    key={c.id}
+                    className="px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/30 text-blue-300 text-[11px] font-semibold"
+                  >
+                    {c.name}
+                  </span>
+                ))}
+              </div>
+
+              <div className="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+                <div className="flex items-center gap-1.5 min-w-0 text-slate-400">
+                  <Link2 className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span className="truncate font-mono-timer">{ex.embed_url}</span>
+                </div>
+                <a
+                  href={ex.embed_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-cyan-400 hover:text-cyan-300 shrink-0 inline-flex items-center gap-1 font-semibold"
+                >
+                  <span>Pratinjau</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span>
+                Sedang ujian: <strong className="text-cyan-300">{ex.session_stats?.ongoing || 0}</strong> &bull; Selesai:{' '}
+                <strong className="text-emerald-300">{ex.session_stats?.finished || 0}</strong> &bull; Berisiko:{' '}
+                <strong className="text-rose-300">{ex.session_stats?.flagged || 0}</strong>
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {modalOpen && (
+        <Modal
+          title={editing ? 'Edit Jadwal Ujian' : 'Buat Ujian Google Forms Baru'}
+          onClose={() => setModalOpen(false)}
+          maxWidth="max-w-2xl"
+        >
+          <form onSubmit={handleSave} className="space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Kode Ujian *</label>
+                <input
+                  type="text"
+                  required
+                  value={form.exam_code}
+                  onChange={(e) => setForm({ ...form, exam_code: e.target.value })}
+                  placeholder="PAS-MTK-2026"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm font-mono-timer uppercase"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Nama Ujian *</label>
+                <input
+                  type="text"
+                  required
+                  value={form.title}
+                  onChange={(e) => setForm({ ...form, title: e.target.value })}
+                  placeholder="Penilaian Akhir Semester — Matematika"
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Mata Pelajaran *</label>
+                <select
+                  required
+                  value={form.subject_id}
+                  onChange={(e) => setForm({ ...form, subject_id: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm"
+                >
+                  <option value="">Pilih Mata Pelajaran</option>
+                  {subjects.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Guru Pengampu *</label>
+                <select
+                  required
+                  value={form.teacher_id}
+                  onChange={(e) => setForm({ ...form, teacher_id: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm"
+                >
+                  <option value="">Pilih Guru</option>
+                  {teachers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.full_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Tanggal *</label>
+                <input
+                  type="date"
+                  required
+                  value={form.exam_date}
+                  onChange={(e) => setForm({ ...form, exam_date: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Waktu Mulai *</label>
+                <input
+                  type="time"
+                  required
+                  value={form.start_time}
+                  onChange={(e) => setForm({ ...form, start_time: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Waktu Selesai *</label>
+                <input
+                  type="time"
+                  required
+                  value={form.end_time}
+                  onChange={(e) => setForm({ ...form, end_time: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Durasi (Menit) *</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={360}
+                  required
+                  value={form.duration_minutes}
+                  onChange={(e) => setForm({ ...form, duration_minutes: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                URL Google Forms (otomatis dikonversi ke ?embedded=true) *
+              </label>
+              <input
+                type="text"
+                required
+                value={form.google_form_url}
+                onChange={(e) => setForm({ ...form, google_form_url: e.target.value })}
+                placeholder="https://docs.google.com/forms/d/e/FORM_ID/viewform?embedded=true"
+                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs sm:text-sm font-mono-timer"
+              />
+              <p className="text-[11px] text-slate-400 mt-1">
+                Tips: Gunakan URL lengkap <code>docs.google.com/forms/d/e/.../viewform</code> (bukan tautan pendek{' '}
+                <code>forms.gle</code>). Untuk uji coba lokal, bisa juga isi <code>/demo-form?exam={form.exam_code || 'UJN'}</code>.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Pilih Kelas Peserta *</label>
+              <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-slate-900 border border-slate-800">
+                {classes.map((c) => {
+                  const checked = form.class_ids.includes(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => toggleClass(c.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition cursor-pointer ${
+                        checked
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                          : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {c.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Batas Pelanggaran</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={form.max_violations}
+                  onChange={(e) => setForm({ ...form, max_violations: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm"
+                />
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-4">
+                <input
+                  type="checkbox"
+                  checked={form.require_fullscreen}
+                  onChange={(e) => setForm({ ...form, require_fullscreen: e.target.checked })}
+                  className="accent-cyan-500"
+                />
+                <span>Wajib Fullscreen</span>
+              </label>
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-4">
+                <input
+                  type="checkbox"
+                  checked={form.is_active}
+                  onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
+                  className="accent-cyan-500"
+                />
+                <span>Status Ujian Aktif</span>
+              </label>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">Petunjuk Khusus (Opsional)</label>
+              <textarea
+                rows={2}
+                value={form.instructions}
+                onChange={(e) => setForm({ ...form, instructions: e.target.value })}
+                placeholder="Instruksi tambahan yang tampil sebelum siswa menekan MULAI UJIAN..."
+                className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs sm:text-sm"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setModalOpen(false)} className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer">
+                Batal
+              </button>
+              <button type="submit" className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer">
+                Simpan Ujian
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </div>
+  );
+}

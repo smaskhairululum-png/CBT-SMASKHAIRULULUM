@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+  <defs>
+    <linearGradient id="shieldGrad" x1="16" y1="12" x2="104" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06b6d4"/>
+      <stop offset="50%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="32" y1="30" x2="88" y2="90" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <path d="M60 8L104 24V58C104 84 85 103 60 112C35 103 16 84 16 58V24L60 8Z" fill="url(#shieldGrad)" stroke="#7dd3fc" stroke-width="2.5"/>
+  <path d="M60 18L94 31V57C94 78 79 93 60 101C41 93 26 78 26 57V31L60 18Z" fill="#0f172a" fill-opacity="0.35"/>
+  <!-- Open Book & Torch -->
+  <path d="M36 52C36 48 44 45 58 49V76C45 72 36 74 36 74V52Z" fill="url(#accentGrad)" fill-opacity="0.95"/>
+  <path d="M84 52C84 48 76 45 62 49V76C75 72 84 74 84 74V52Z" fill="#ffffff" fill-opacity="0.92"/>
+  <path d="M60 28L66 39L60 44L54 39L60 28Z" fill="#fde047"/>
+  <circle cx="60" cy="86" r="4" fill="#38bdf8"/>
+</svg>
