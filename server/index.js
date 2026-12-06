@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { initSchema, db } from './db.js';
 import { seedDatabase } from './seed.js';
+import { syncAutoScheduledExams } from './schedule.js';
 import studentRoutes from './routes/student.js';
 import adminRoutes from './routes/admin.js';
 import webhookRoutes from './routes/webhook.js';
@@ -24,6 +25,16 @@ fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 // Initialize SQLite schema & seed sample data on first run
 initSchema();
 seedDatabase();
+syncAutoScheduledExams();
+
+// Background scheduler: auto-starts & auto-ends scheduled exams every 10 seconds
+setInterval(() => {
+  try {
+    syncAutoScheduledExams();
+  } catch (err) {
+    console.error('Scheduler sync error:', err.message);
+  }
+}, 10000).unref();
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);

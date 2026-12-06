@@ -96,9 +96,11 @@ export function initSchema() {
       google_form_url TEXT NOT NULL,
       embed_url TEXT NOT NULL,
       is_active INTEGER NOT NULL DEFAULT 1,
+      auto_start_schedule INTEGER NOT NULL DEFAULT 1,
       max_violations INTEGER NOT NULL DEFAULT 3,
       auto_finish_on_timeout INTEGER NOT NULL DEFAULT 1,
       require_fullscreen INTEGER NOT NULL DEFAULT 1,
+      security_config TEXT DEFAULT '',
       instructions TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -212,6 +214,13 @@ export function initSchema() {
   if (!studentCols.includes('lock_reason')) {
     db.exec(`ALTER TABLE students ADD COLUMN lock_reason TEXT DEFAULT ''`);
   }
+  const examCols = db.prepare(`PRAGMA table_info(exams)`).all().map((c) => c.name);
+  if (!examCols.includes('auto_start_schedule')) {
+    db.exec(`ALTER TABLE exams ADD COLUMN auto_start_schedule INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!examCols.includes('security_config')) {
+    db.exec(`ALTER TABLE exams ADD COLUMN security_config TEXT DEFAULT ''`);
+  }
 
   // Ensure default settings exist (all built-in app security active out-of-the-box without requiring Apps Script)
   const defaultSettings = {
@@ -266,6 +275,58 @@ export function getAllSettings() {
   const map = {};
   for (const r of rows) map[r.key] = r.value;
   return map;
+}
+
+export function getGlobalSecurityConfig() {
+  const s = getAllSettings();
+  return {
+    verification_mode: s.verification_mode || 'direct_app',
+    enable_fullscreen_lock: s.enable_fullscreen_lock !== '0',
+    enable_anti_split_screen: s.enable_anti_split_screen !== '0',
+    enable_anti_screenshot: s.enable_anti_screenshot !== '0',
+    enable_anti_copy_paste: s.enable_anti_copy_paste !== '0',
+    enable_anti_devtools: s.enable_anti_devtools !== '0',
+    enable_anti_multi_tab: s.enable_anti_multi_tab !== '0',
+    enable_watermark: s.enable_watermark !== '0',
+    enable_sound_alerts: s.enable_sound_alerts !== '0',
+    violation_limit_action: s.violation_limit_action || 'lock_and_logout',
+  };
+}
+
+export function getEffectiveExamSecurityConfig(examRow) {
+  const base = getGlobalSecurityConfig();
+  if (!examRow || !examRow.security_config) return base;
+  try {
+    const parsed =
+      typeof examRow.security_config === 'string'
+        ? JSON.parse(examRow.security_config)
+        : examRow.security_config;
+    if (!parsed || typeof parsed !== 'object') return base;
+    return {
+      verification_mode: parsed.verification_mode || base.verification_mode,
+      enable_fullscreen_lock:
+        parsed.enable_fullscreen_lock !== undefined ? Boolean(parsed.enable_fullscreen_lock) : base.enable_fullscreen_lock,
+      enable_anti_split_screen:
+        parsed.enable_anti_split_screen !== undefined
+          ? Boolean(parsed.enable_anti_split_screen)
+          : base.enable_anti_split_screen,
+      enable_anti_screenshot:
+        parsed.enable_anti_screenshot !== undefined ? Boolean(parsed.enable_anti_screenshot) : base.enable_anti_screenshot,
+      enable_anti_copy_paste:
+        parsed.enable_anti_copy_paste !== undefined ? Boolean(parsed.enable_anti_copy_paste) : base.enable_anti_copy_paste,
+      enable_anti_devtools:
+        parsed.enable_anti_devtools !== undefined ? Boolean(parsed.enable_anti_devtools) : base.enable_anti_devtools,
+      enable_anti_multi_tab:
+        parsed.enable_anti_multi_tab !== undefined ? Boolean(parsed.enable_anti_multi_tab) : base.enable_anti_multi_tab,
+      enable_watermark:
+        parsed.enable_watermark !== undefined ? Boolean(parsed.enable_watermark) : base.enable_watermark,
+      enable_sound_alerts:
+        parsed.enable_sound_alerts !== undefined ? Boolean(parsed.enable_sound_alerts) : base.enable_sound_alerts,
+      violation_limit_action: parsed.violation_limit_action || base.violation_limit_action,
+    };
+  } catch {
+    return base;
+  }
 }
 
 export function logActivity(actorType, actorId, action, details = '', ipAddress = '') {

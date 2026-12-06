@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -19,6 +19,7 @@ import {
   collectDeviceInfo,
   EXAM_STATUS_META,
   formatDateID,
+  formatTimer,
   getDeviceFingerprint,
 } from '../lib/api';
 import {
@@ -28,22 +29,90 @@ import {
   isStandalonePWA,
   needsMobileStrictFallback,
 } from '../lib/fullscreen';
-import { unlockMobileAudio } from '../lib/examSecurity';
+import { playAlertSound, unlockMobileAudio } from '../lib/examSecurity';
 
 export default function StudentConfirm({ config, student, exams, rules, onStartSuccess, onLogout }) {
+  const [examList, setExamList] = useState(exams || []);
   const [selectedExamId, setSelectedExamId] = useState(() => {
-    const firstOpen = exams.find((e) => !['selesai', 'waktu_habis', 'dibatalkan_admin'].includes(e.session_status));
-    return firstOpen?.id || exams[0]?.id || null;
+    const firstOpen = (exams || []).find((e) => !['selesai', 'waktu_habis', 'dibatalkan_admin'].includes(e.session_status));
+    return firstOpen?.id || exams?.[0]?.id || null;
   });
   const [rulesAccepted, setRulesAccepted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [autoOpenBanner, setAutoOpenBanner] = useState('');
+  const [tickNow, setTickNow] = useState(() => Date.now());
+  const autoStartedExamRef = useRef(new Set());
 
-  const selectedExam = exams.find((e) => e.id === selectedExamId) || null;
+  useEffect(() => {
+    setExamList(exams || []);
+  }, [exams]);
+
+  const selectedExam = examList.find((e) => e.id === selectedExamId) || null;
   const fsSupported = isFullscreenSupported();
   const isIOS = isIOSDevice();
   const iosFallback = needsMobileStrictFallback();
   const standalone = isStandalonePWA();
+
+  // Compute real-time countdown for upcoming auto-scheduled exams
+  const getCountdownSeconds = (ex) => {
+    if (!ex || !ex.auto_start_schedule || ex.schedule_status !== 'upcoming' || !ex.start_iso) return 0;
+    return Math.max(0, Math.ceil((new Date(ex.start_iso).getTime() - tickNow) / 1000));
+  };
+
+  const selectedCountdown = getCountdownSeconds(selectedExam);
+  const isWaitingSchedule = Boolean(
+    selectedExam?.auto_start_schedule && selectedExam?.schedule_status === 'upcoming' && selectedCountdown > 0
+  );
+
+  // Live 1s ticker when any exam is waiting for scheduled auto-start
+  useEffect(() => {
+    const hasUpcoming = examList.some((e) => e.auto_start_schedule && e.schedule_status === 'upcoming');
+    if (!hasUpcoming) return;
+    const t = setInterval(() => {
+      const now = Date.now();
+      setTickNow(now);
+
+      // Check if any upcoming exam just reached its scheduled start_iso
+      const newlyReady = examList.find(
+        (e) =>
+          e.auto_start_schedule &&
+          e.schedule_status === 'upcoming' &&
+          e.start_iso &&
+          new Date(e.start_iso).getTime() <= now &&
+          !autoStartedExamRef.current.has(e.id)
+      );
+      if (newlyReady && student?.id) {
+        autoStartedExamRef.current.add(newlyReady.id);
+        apiRequest(`/api/student/exams?student_id=${student.id}&nisn=${encodeURIComponent(student.nisn)}`)
+          .then((res) => {
+            if (Array.isArray(res.exams)) setExamList(res.exams);
+            playAlertSound('notice');
+            setAutoOpenBanner(
+              `Jadwal ujian "${newlyReady.title}" telah dimulai otomatis! Silakan klik MULAI UJIAN sekarang.`
+            );
+          })
+          .catch(() => {});
+      }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [examList, student?.id, student?.nisn]);
+
+  // If student already accepted rules and selected exam just became LIVE without requiring desktop fullscreen tap
+  // (e.g. require_fullscreen = false OR iPhone Strict Mode), automatically launch the exam!
+  useEffect(() => {
+    if (
+      selectedExam &&
+      selectedExam.auto_start_schedule &&
+      selectedExam.schedule_status === 'live' &&
+      autoStartedExamRef.current.has(selectedExam.id) &&
+      rulesAccepted &&
+      !loading &&
+      (!selectedExam.require_fullscreen || iosFallback)
+    ) {
+      handleStartExam();
+    }
+  }, [selectedExam?.schedule_status, selectedExam?.id, rulesAccepted]);
 
   const initials = (student?.full_name || 'S')
     .split(' ')
@@ -220,21 +289,22 @@ export default function StudentConfirm({ config, student, exams, rules, onStartS
             {/* Available Exams List */}
             <section className="glass-panel rounded-2xl p-5 sm:p-6 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
                   <BookOpen className="w-4 h-4 text-cyan-400" />
-                  <span>Daftar Ujian Aktif ({exams.length})</span>
+                  <span>Daftar Ujian ({examList.length})</span>
                 </h3>
               </div>
 
-              {exams.length === 0 ? (
+              {examList.length === 0 ? (
                 <div className="p-5 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
                   Belum ada jadwal ujian aktif untuk kelas <strong>{student?.class_name}</strong> saat ini.
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {exams.map((ex) => {
+                  {examList.map((ex) => {
                     const active = ex.id === selectedExamId;
                     const st = ex.session_status ? EXAM_STATUS_META[ex.session_status] : null;
+                    const cd = getCountdownSeconds(ex);
                     return (
                       <button
                         key={ex.id}
@@ -251,11 +321,15 @@ export default function StudentConfirm({ config, student, exams, rules, onStartS
                       >
                         <div className="flex items-start justify-between gap-2">
                           <p className="text-sm font-bold text-white leading-snug">{ex.title}</p>
-                          {st && (
+                          {st ? (
                             <span className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${st.cls}`}>
                               {st.label}
                             </span>
-                          )}
+                          ) : cd > 0 ? (
+                            <span className="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/20 text-amber-300 border-amber-500/40 font-mono-timer">
+                              Mulai {formatTimer(cd)}
+                            </span>
+                          ) : null}
                         </div>
                         <p className="text-xs text-slate-400 mt-1">
                           {ex.subject_name} &bull; {ex.teacher_name}
@@ -328,30 +402,36 @@ export default function StudentConfirm({ config, student, exams, rules, onStartS
                   </div>
                 )}
 
-                {/* Built-in Active Security Badges */}
+                {/* Built-in Active Security Badges (Dynamic per Exam!) */}
                 <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
                   <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4" />
-                    <span>Keamanan Bawaan Aplikasi Aktif Otomatis</span>
+                    <span>Keamanan Aktif pada Ujian Ini</span>
                   </p>
                   <div className="flex flex-wrap gap-1.5 text-[11px]">
                     {[
-                      'Kunci Layar Penuh (Blokir Esc/F11 & Back)',
-                      'Anti Split-Screen',
+                      selectedExam.require_fullscreen &&
+                        (selectedExam.security_config?.enable_fullscreen_lock !== false
+                          ? 'Kunci Layar Penuh (Blokir Esc/F11 & Back)'
+                          : 'Wajib Layar Penuh'),
+                      selectedExam.security_config?.enable_anti_split_screen !== false && 'Anti Split-Screen',
                       'Anti Pindah Tab & Aplikasi',
-                      'Anti Multi-Tab',
-                      'Anti Screenshot & Print',
-                      'Anti Copy-Paste',
-                      'Watermark Identitas',
-                      'Alarm & Notifikasi Real-time',
-                    ].map((badge) => (
-                      <span
-                        key={badge}
-                        className="px-2 py-0.5 rounded-full bg-slate-900/80 border border-emerald-500/30 text-slate-200 font-medium"
-                      >
-                        &#10003; {badge}
-                      </span>
-                    ))}
+                      selectedExam.security_config?.enable_anti_multi_tab !== false && 'Anti Multi-Tab',
+                      selectedExam.security_config?.enable_anti_screenshot !== false && 'Anti Screenshot & Print',
+                      selectedExam.security_config?.enable_anti_copy_paste !== false && 'Anti Copy-Paste',
+                      selectedExam.security_config?.enable_anti_devtools !== false && 'Anti DevTools',
+                      selectedExam.security_config?.enable_watermark !== false && 'Watermark Identitas',
+                      selectedExam.security_config?.enable_sound_alerts !== false && 'Alarm & Notifikasi Real-time',
+                    ]
+                      .filter(Boolean)
+                      .map((badge) => (
+                        <span
+                          key={badge}
+                          className="px-2 py-0.5 rounded-full bg-slate-900/80 border border-emerald-500/30 text-slate-200 font-medium"
+                        >
+                          &#10003; {badge}
+                        </span>
+                      ))}
                   </div>
                 </div>
 
@@ -398,6 +478,13 @@ export default function StudentConfirm({ config, student, exams, rules, onStartS
                   </div>
                 )}
 
+                {autoOpenBanner && (
+                  <div className="p-3.5 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-xs sm:text-sm font-semibold flex items-center gap-2.5 animate-pulse">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                    <span>{autoOpenBanner}</span>
+                  </div>
+                )}
+
                 {/* Action Button */}
                 {selectedExam.session_status === 'selesai' ? (
                   <div className="p-4 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 flex items-center gap-3">
@@ -411,6 +498,20 @@ export default function StudentConfirm({ config, student, exams, rules, onStartS
                   <div className="p-4 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs sm:text-sm">
                     Sesi ujian ini berstatus <strong>{EXAM_STATUS_META[selectedExam.session_status]?.label}</strong>.
                     Hubungi pengawas/admin apabila diperlukan pemeriksaan lebih lanjut.
+                  </div>
+                ) : isWaitingSchedule ? (
+                  <div className="p-5 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-center space-y-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-amber-300">
+                      Menunggu Jadwal Ujian Dimulai Otomatis
+                    </p>
+                    <p className="text-3xl font-extrabold text-white font-mono-timer tracking-wider">
+                      {formatTimer(selectedCountdown)}
+                    </p>
+                    <p className="text-xs text-amber-100/90">
+                      Ujian terjadwal pada pukul <strong className="font-mono-timer">{selectedExam.start_time} WIB</strong>.
+                      Centang persetujuan tata tertib di atas — ujian akan terbuka otomatis tepat saat hitung mundur mencapai
+                      00:00:00.
+                    </p>
                   </div>
                 ) : (
                   <button

@@ -27,6 +27,7 @@ import {
   apiRequest,
   EXAM_STATUS_META,
   formatDateTimeID,
+  getViolationExplanation,
   SUBMISSION_STATUS_META,
   VIOLATION_TYPE_LABELS,
 } from '../../lib/api';
@@ -329,20 +330,21 @@ export function MonitoringTab({ exams, refreshSignal }) {
                                 <Bell className="w-3.5 h-3.5" />
                               </button>
                             )}
-                            {s.status === 'terkunci_pelanggaran' && (
+                            {(s.status === 'terkunci_pelanggaran' || s.violation_count > 0 || s.is_flagged_risk) && (
                               <button
                                 type="button"
                                 onClick={() =>
                                   runSessionAction(
                                     s.id,
                                     'unlock-violation',
-                                    `Buka kunci pelanggaran agar ${s.student_name} dapat melanjutkan ujian?`
+                                    `Reset pelanggaran & buka kunci akun ${s.student_name}? Sesi & soal siswa akan direset sehingga siswa dapat login kembali dari awal.`
                                   )
                                 }
-                                title="Buka Kunci Pelanggaran"
-                                className="p-1.5 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/45 text-indigo-200 cursor-pointer"
+                                title="Reset Siswa yang Melanggar (Buka Kunci Akun & Reset Soal)"
+                                className="px-2 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 text-amber-200 border border-amber-500/40 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                               >
-                                <ShieldCheck className="w-3.5 h-3.5" />
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Reset Siswa</span>
                               </button>
                             )}
                             {s.status !== 'selesai' && (
@@ -422,51 +424,95 @@ export function MonitoringTab({ exams, refreshSignal }) {
                   <th className="px-4 py-3">Waktu Kejadian</th>
                   <th className="px-4 py-3">Siswa</th>
                   <th className="px-4 py-3">Ujian</th>
-                  <th className="px-4 py-3">Jenis Pelanggaran</th>
+                  <th className="px-4 py-3">Jenis &amp; Penjelasan Pelanggaran</th>
                   <th className="px-4 py-3">Tingkat</th>
-                  <th className="px-4 py-3">Durasi Tidak Aktif</th>
+                  <th className="px-4 py-3">Durasi</th>
+                  <th className="px-4 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
                 {violations.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
                       Belum ada pelanggaran tercatat.
                     </td>
                   </tr>
                 ) : (
-                  violations.map((v) => (
-                    <tr key={v.id} className="hover:bg-slate-800/30">
-                      <td className="px-4 py-3 text-slate-300">{formatDateTimeID(v.occurred_at)}</td>
-                      <td className="px-4 py-3">
-                        <p className="font-semibold text-white">{v.student_name}</p>
-                        <p className="text-[11px] text-slate-400 font-mono-timer">
-                          {v.nisn} ({v.class_name})
-                        </p>
-                      </td>
-                      <td className="px-4 py-3 font-mono-timer text-cyan-300">{v.exam_code}</td>
-                      <td className="px-4 py-3 text-slate-200">
-                        <p className="font-semibold">{VIOLATION_TYPE_LABELS[v.violation_type] || v.violation_type}</p>
-                        {v.details && <p className="text-[11px] text-slate-400">{v.details}</p>}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                            v.severity === 'peringatan_serius'
-                              ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                              : v.severity === 'peringatan_2'
-                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                              : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
-                          }`}
-                        >
-                          {v.severity.replace('_', ' ').toUpperCase()}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 font-mono-timer text-slate-300">
-                        {v.duration_seconds > 0 ? `${v.duration_seconds} detik` : '-'}
-                      </td>
-                    </tr>
-                  ))
+                  violations.map((v) => {
+                    const needsReset =
+                      v.is_locked_violation ||
+                      v.session_status === 'terkunci_pelanggaran' ||
+                      v.is_flagged_risk ||
+                      (v.current_violation_count || 0) > 0;
+                    return (
+                      <tr key={v.id} className="hover:bg-slate-800/30">
+                        <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
+                          {formatDateTimeID(v.occurred_at)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-white">{v.student_name}</p>
+                          <p className="text-[11px] text-slate-400 font-mono-timer">
+                            {v.nisn} ({v.class_name})
+                          </p>
+                          {v.is_locked_violation && (
+                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[10px] font-bold">
+                              AKUN TERKUNCI
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-mono-timer text-cyan-300 whitespace-nowrap">{v.exam_code}</td>
+                        <td className="px-4 py-3 text-slate-200 max-w-md">
+                          <p className="font-bold text-white">
+                            {VIOLATION_TYPE_LABELS[v.violation_type] || v.violation_type}
+                          </p>
+                          <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
+                            {getViolationExplanation(v.violation_type, v.details)}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                              v.severity === 'peringatan_serius'
+                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                : v.severity === 'peringatan_2'
+                                ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                            }`}
+                          >
+                            {v.severity.replace('_', ' ').toUpperCase()}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 font-mono-timer text-slate-300 whitespace-nowrap">
+                          {v.duration_seconds > 0 ? `${v.duration_seconds} dtk` : '-'}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {v.session_id ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                runSessionAction(
+                                  v.session_id,
+                                  'unlock-violation',
+                                  `Reset pelanggaran & buka kunci akun ${v.student_name}? Akun akan dibuka kembali dan soal direset dari awal.`
+                                )
+                              }
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 border cursor-pointer ${
+                                needsReset
+                                  ? 'bg-amber-500/25 hover:bg-amber-500/40 text-amber-200 border-amber-500/50'
+                                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
+                              }`}
+                              title="Reset pelanggaran, buka kunci akun & reset soal siswa"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>{needsReset ? 'Reset Siswa' : 'Reset Ulang'}</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500">Sudah direset</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

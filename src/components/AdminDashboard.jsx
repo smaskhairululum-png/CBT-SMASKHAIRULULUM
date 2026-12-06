@@ -27,6 +27,7 @@ import {
   EXAM_STATUS_META,
   formatDateTimeID,
   getAdminToken,
+  getViolationExplanation,
   setAdminToken,
   VIOLATION_TYPE_LABELS,
 } from '../lib/api';
@@ -164,6 +165,20 @@ export default function AdminDashboard({ config, admin, onConfigUpdated, onLogou
       refreshAll();
     });
 
+    es.addEventListener('exam_auto_started', (e) => {
+      try {
+        const d = JSON.parse(e.data);
+        pushToast({
+          type: 'ok',
+          title: `Ujian Dimulai Otomatis: ${d.exam_code}`,
+          body: `${d.title} kini aktif sesuai jadwal.`,
+        });
+        if (alarmSound) playAlertSound('notice');
+      } catch {}
+      refreshAll();
+    });
+
+    es.addEventListener('exam_auto_ended', refreshAll);
     es.addEventListener('session_started', refreshAll);
     es.addEventListener('session_updated', refreshAll);
 
@@ -531,7 +546,10 @@ function OverviewTab({ stats, liveSessions, recentViolations, onGoMonitoring }) 
                       {v.severity.replace('_', ' ')}
                     </span>
                   </div>
-                  <p className="text-slate-300">{VIOLATION_TYPE_LABELS[v.violation_type] || v.violation_type}</p>
+                  <p className="font-semibold text-slate-200">{VIOLATION_TYPE_LABELS[v.violation_type] || v.violation_type}</p>
+                  <p className="text-[11px] text-slate-400 leading-snug">
+                    {getViolationExplanation(v.violation_type, v.details)}
+                  </p>
                   <p className="text-[10px] text-slate-500">
                     {v.class_name} &bull; {formatDateTimeID(v.occurred_at)}
                   </p>

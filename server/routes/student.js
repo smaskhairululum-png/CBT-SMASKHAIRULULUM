@@ -1,5 +1,12 @@
 import { Router } from 'express';
-import { db, getAllSettings, getSetting, logActivity } from '../db.js';
+import {
+  db,
+  getAllSettings,
+  getEffectiveExamSecurityConfig,
+  getGlobalSecurityConfig,
+  getSetting,
+  logActivity,
+} from '../db.js';
 import {
   generateToken,
   generateUUID,
@@ -8,6 +15,7 @@ import {
   normalizeNisn,
 } from '../security.js';
 import { broadcastAdmin, registerSessionSSE } from '../sse.js';
+import { evaluateExamSchedule, syncAutoScheduledExams } from '../schedule.js';
 
 const router = Router();
 
@@ -72,7 +80,7 @@ function enrichSession(sessionRow) {
         }
       : null,
     violations,
-    security_config: getSecurityConfig(),
+    security_config: getEffectiveExamSecurityConfig(exam),
     server_now: new Date(nowMs).toISOString(),
     remaining_seconds: remainingSeconds,
   };
@@ -135,19 +143,7 @@ function authenticateSession(req, res, next) {
 }
 
 function getSecurityConfig() {
-  const s = getAllSettings();
-  return {
-    verification_mode: s.verification_mode || 'direct_app',
-    enable_fullscreen_lock: s.enable_fullscreen_lock !== '0',
-    enable_anti_split_screen: s.enable_anti_split_screen !== '0',
-    enable_anti_screenshot: s.enable_anti_screenshot !== '0',
-    enable_anti_copy_paste: s.enable_anti_copy_paste !== '0',
-    enable_anti_devtools: s.enable_anti_devtools !== '0',
-    enable_anti_multi_tab: s.enable_anti_multi_tab !== '0',
-    enable_watermark: s.enable_watermark !== '0',
-    enable_sound_alerts: s.enable_sound_alerts !== '0',
-    violation_limit_action: s.violation_limit_action || 'lock_and_logout',
-  };
+  return getGlobalSecurityConfig();
 }
 
 // Public portal configuration (for login screen)
@@ -332,6 +328,8 @@ router.post('/login', (req, res) => {
 });
 
 function getExamsForStudent(studentId, classId) {
+  syncAutoScheduledExams();
+  const nowMs = Date.now();
   const rows = db.prepare(`
     SELECT e.*, sub.name as subject_name, sub.code as subject_code, t.full_name as teacher_name,
            es.id as session_id, es.status as session_status, es.submission_status,
@@ -341,20 +339,45 @@ function getExamsForStudent(studentId, classId) {
     JOIN subjects sub ON sub.id = e.subject_id
     JOIN teachers t ON t.id = e.teacher_id
     LEFT JOIN exam_sessions es ON es.exam_id = e.id AND es.student_id = ?
-    WHERE e.is_active = 1
+    WHERE e.is_active = 1 OR e.auto_start_schedule = 1
     ORDER BY e.exam_date DESC, e.start_time ASC
   `).all(classId, studentId);
 
-  return rows.map((r) => ({
-    ...r,
-    is_active: Boolean(r.is_active),
-    require_fullscreen: Boolean(r.require_fullscreen),
-    auto_finish_on_timeout: Boolean(r.auto_finish_on_timeout),
-  }));
+  return rows
+    .map((r) => {
+      const sched = evaluateExamSchedule(r, nowMs);
+      return {
+        ...r,
+        is_active: Boolean(r.is_active),
+        require_fullscreen: Boolean(r.require_fullscreen),
+        auto_finish_on_timeout: Boolean(r.auto_finish_on_timeout),
+        security_config: getEffectiveExamSecurityConfig(r),
+        ...sched,
+      };
+    })
+    .filter((ex) => {
+      // Hide ended auto-scheduled exams unless student already has a session record to review
+      if (ex.auto_start_schedule && ex.schedule_status === 'ended' && !ex.session_id) return false;
+      return true;
+    });
 }
+
+// Refresh student's exam list & schedule countdowns
+router.get('/exams', (req, res) => {
+  const studentId = Number(req.query.student_id);
+  const nisn = normalizeNisn(req.query.nisn || '');
+  if (!studentId || !nisn) return res.status(400).json({ error: 'Parameter siswa tidak valid.' });
+  const student = db.prepare('SELECT id, class_id FROM students WHERE id = ? AND nisn = ?').get(studentId, nisn);
+  if (!student) return res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+  res.json({
+    exams: getExamsForStudent(student.id, student.class_id),
+    server_now: new Date().toISOString(),
+  });
+});
 
 // 2. Select & Initialize Exam Session (before pressing MULAI UJIAN or on pressing MULAI UJIAN)
 router.post('/exam/start', (req, res) => {
+  syncAutoScheduledExams();
   const {
     student_id,
     nisn,
@@ -393,11 +416,29 @@ router.post('/exam/start', (req, res) => {
     SELECT e.*
     FROM exams e
     JOIN exam_classes ec ON ec.exam_id = e.id AND ec.class_id = ?
-    WHERE e.id = ? AND e.is_active = 1
+    WHERE e.id = ?
   `).get(student.class_id, Number(exam_id));
 
   if (!exam) {
-    return res.status(404).json({ error: 'Ujian tidak ditemukan, tidak aktif, atau bukan untuk kelas Anda.' });
+    return res.status(404).json({ error: 'Ujian tidak ditemukan atau bukan untuk kelas Anda.' });
+  }
+
+  const sched = evaluateExamSchedule(exam);
+  if (exam.auto_start_schedule) {
+    if (sched.schedule_status === 'upcoming') {
+      return res.status(403).json({
+        error: `Ujian belum memasuki waktu jadwal. Ujian akan dimulai otomatis pada ${exam.exam_date} pukul ${exam.start_time} WIB.`,
+        schedule: sched,
+      });
+    }
+    if (sched.schedule_status === 'ended') {
+      return res.status(403).json({
+        error: `Jadwal ujian telah berakhir pada ${exam.exam_date} pukul ${exam.end_time} WIB.`,
+        schedule: sched,
+      });
+    }
+  } else if (!exam.is_active) {
+    return res.status(404).json({ error: 'Ujian sedang tidak aktif.' });
   }
 
   const ua = String(req.headers['user-agent'] || '');
@@ -625,10 +666,10 @@ router.post('/exam/violation', authenticateSession, (req, res) => {
   ];
   const type = allowedTypes.includes(violation_type) ? violation_type : 'window_blur';
 
-  const exam = db.prepare('SELECT max_violations, title, exam_code FROM exams WHERE id = ?').get(session.exam_id);
+  const exam = db.prepare('SELECT max_violations, title, exam_code, security_config FROM exams WHERE id = ?').get(session.exam_id);
   const student = db.prepare('SELECT full_name, nisn FROM students WHERE id = ?').get(session.student_id);
   const maxViolations = Number(exam?.max_violations || getSetting('default_max_violations', '3'));
-  const secCfg = getSecurityConfig();
+  const secCfg = getEffectiveExamSecurityConfig(exam);
 
   // Deduplicate rapid double events (e.g., fullscreen exit + split-screen/blur firing within 1.5s)
   const recent = db.prepare(`
@@ -911,11 +952,11 @@ router.post('/exam/claim-submitted', authenticateSession, (req, res) => {
   }
 
   const nowIso = new Date().toISOString();
-  const secCfg = getSecurityConfig();
   const { confirmed_submitted, confirm_nisn_last4 } = req.body || {};
 
   const student = db.prepare('SELECT id, nisn, full_name FROM students WHERE id = ?').get(session.student_id);
-  const exam = db.prepare('SELECT id, exam_code, title FROM exams WHERE id = ?').get(session.exam_id);
+  const exam = db.prepare('SELECT id, exam_code, title, security_config FROM exams WHERE id = ?').get(session.exam_id);
+  const secCfg = getEffectiveExamSecurityConfig(exam);
 
   // Check if a matching Google Sheets verification arrived for THIS session (not a stale previous attempt)
   const matched = db.prepare(`

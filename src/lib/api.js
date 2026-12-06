@@ -144,16 +144,56 @@ export const SUBMISSION_STATUS_META = {
 
 export const VIOLATION_TYPE_LABELS = {
   exit_fullscreen: 'Keluar dari Mode Layar Penuh',
-  split_screen_detected: 'Terdeteksi Mode Split-Screen',
-  floating_window_detected: 'Jendela Mengambang / Tidak Layar Penuh',
+  split_screen_detected: 'Menggunakan Mode Split-Screen',
+  floating_window_detected: 'Jendela Mengambang / Memperkecil Layar',
   tab_switch: 'Berpindah Tab Browser',
-  page_hidden: 'Meninggalkan Halaman / Beralih Aplikasi',
+  page_hidden: 'Meninggalkan Halaman / Membuka Aplikasi Lain',
   window_blur: 'Kehilangan Fokus Jendela Ujian',
   multi_tab_attempt: 'Membuka Tab Ujian Ganda di Browser',
-  screenshot_attempt: 'Percobaan Tangkapan Layar / Cetak (Screenshot/Print)',
+  screenshot_attempt: 'Percobaan Tangkapan Layar / Cetak Soal',
   copy_paste_attempt: 'Percobaan Salin / Tempel (Copy-Paste)',
-  duplicate_device_attempt: 'Percobaan Login di Perangkat Lain',
+  duplicate_device_attempt: 'Percobaan Login dari Perangkat Lain',
   context_menu: 'Mencoba Membuka Menu Klik Kanan',
-  shortcut_blocked: 'Mencoba Tombol Pintasan Terlarang',
-  devtools_suspect: 'Terindikasi Membuka DevTools / Inspect',
+  shortcut_blocked: 'Menekan Pintasan Keyboard Terlarang',
+  devtools_suspect: 'Mencoba Membuka Inspect / Developer Tools',
 };
+
+export const VIOLATION_TYPE_DESCRIPTIONS = {
+  exit_fullscreen:
+    'Siswa keluar dari mode Layar Penuh (Fullscreen) sebelum menyelesaikan & mengirim Google Forms (menekan/menahan Esc, F11, atau tombol keluar layar penuh).',
+  split_screen_detected:
+    'Siswa membagi layar perangkat (Split-Screen / Multi-Window) untuk membuka aplikasi atau jendela lain di samping halaman ujian.',
+  floating_window_detected:
+    'Siswa mengecilkan jendela browser atau membuka jendela mengambang (Floating Window) sehingga layar ujian tidak tampil penuh.',
+  tab_switch:
+    'Siswa berpindah ke tab browser lain saat ujian sedang berlangsung.',
+  page_hidden:
+    'Siswa meninggalkan halaman ujian — berpindah tab, menekan tombol Home/App Switcher di HP, atau beralih ke aplikasi lain.',
+  window_blur:
+    'Jendela ujian kehilangan fokus karena siswa mengklik jendela, notifikasi, atau aplikasi lain di luar ruang ujian.',
+  multi_tab_attempt:
+    'Siswa membuka lebih dari satu tab Portal Ujian secara bersamaan pada browser yang sama.',
+  screenshot_attempt:
+    'Siswa mencoba mengambil tangkapan layar (PrintScreen) atau mencetak/menyimpan halaman soal (Ctrl+P / Ctrl+S).',
+  copy_paste_attempt:
+    'Siswa mencoba menyalin (Copy), memotong (Cut), atau menempel (Paste) teks pada area ujian.',
+  duplicate_device_attempt:
+    'Akun siswa dicoba untuk login dari perangkat kedua secara bersamaan saat sesi ujian masih aktif di perangkat pertama.',
+  context_menu:
+    'Siswa mencoba membuka menu klik kanan (context menu) di halaman ujian.',
+  shortcut_blocked:
+    'Siswa menekan kombinasi tombol pintasan keyboard yang diblokir selama ujian berlangsung.',
+  devtools_suspect:
+    'Siswa mencoba membuka Developer Tools / Inspect Element (F12, Ctrl+Shift+I/J/C, atau Ctrl+U) untuk memeriksa halaman.',
+};
+
+export function getViolationExplanation(violationType, details = '') {
+  const baseDesc =
+    VIOLATION_TYPE_DESCRIPTIONS[violationType] ||
+    'Terdeteksi aktivitas yang melanggar tata tertib keamanan ujian.';
+  const cleanDetails = String(details || '').trim();
+  if (!cleanDetails || cleanDetails.toLowerCase() === baseDesc.toLowerCase()) {
+    return baseDesc;
+  }
+  return `${baseDesc} (${cleanDetails})`;
+}

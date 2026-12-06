@@ -3,7 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import XLSX from 'xlsx';
-import { db, getAllSettings, getSetting, logActivity, ROOT_DIR, setSetting } from '../db.js';
+import {
+  db,
+  getAllSettings,
+  getEffectiveExamSecurityConfig,
+  getSetting,
+  logActivity,
+  ROOT_DIR,
+  setSetting,
+} from '../db.js';
 import {
   generateToken,
   getClientIp,
@@ -13,6 +21,7 @@ import {
   verifyPassword,
 } from '../security.js';
 import { broadcastAdmin, broadcastAllStudents, notifySession, registerAdminSSE } from '../sse.js';
+import { evaluateExamSchedule, syncAutoScheduledExams } from '../schedule.js';
 import { processGoogleFormVerification } from './webhook.js';
 
 const router = Router();
@@ -786,6 +795,8 @@ router.post('/students/import', requireAdmin, upload.single('file'), (req, res) 
 // ==================== EXAMS CRUD ====================
 
 router.get('/exams', requireAdmin, (req, res) => {
+  syncAutoScheduledExams();
+  const nowMs = Date.now();
   const exams = db.prepare(`
     SELECT e.*, sub.name as subject_name, sub.code as subject_code, t.full_name as teacher_name
     FROM exams e
@@ -815,10 +826,12 @@ router.get('/exams', requireAdmin, (req, res) => {
     is_active: Boolean(ex.is_active),
     auto_finish_on_timeout: Boolean(ex.auto_finish_on_timeout),
     require_fullscreen: Boolean(ex.require_fullscreen),
+    security_config: getEffectiveExamSecurityConfig(ex),
+    ...evaluateExamSchedule(ex, nowMs),
     classes: classStmt.all(ex.id),
     session_stats: sessionStatsStmt.get(ex.id),
   }));
-  res.json({ exams: enriched });
+  res.json({ exams: enriched, server_now: new Date(nowMs).toISOString() });
 });
 
 router.post('/exams', requireAdmin, (req, res) => {
@@ -833,9 +846,11 @@ router.post('/exams', requireAdmin, (req, res) => {
     duration_minutes,
     google_form_url,
     is_active,
+    auto_start_schedule,
     max_violations,
     auto_finish_on_timeout,
     require_fullscreen,
+    security_config,
     instructions,
     class_ids,
   } = req.body || {};
@@ -853,13 +868,27 @@ router.post('/exams', requireAdmin, (req, res) => {
     .trim()
     .toUpperCase();
 
+  const autoSched = auto_start_schedule === false ? 0 : 1;
+  const initialSched = evaluateExamSchedule({
+    exam_date: String(exam_date).trim(),
+    start_time: String(start_time).trim(),
+    end_time: String(end_time).trim(),
+    auto_start_schedule: autoSched,
+    is_active: is_active === false ? 0 : 1,
+  });
+  const effectiveActive = autoSched ? (initialSched.schedule_status === 'live' ? 1 : 0) : is_active === false ? 0 : 1;
+  const securityJson =
+    security_config && typeof security_config === 'object'
+      ? JSON.stringify(getEffectiveExamSecurityConfig({ security_config }))
+      : '';
+
   try {
     const info = db.prepare(`
       INSERT INTO exams (
         exam_code, title, subject_id, teacher_id, exam_date, start_time, end_time,
-        duration_minutes, google_form_url, embed_url, is_active, max_violations,
-        auto_finish_on_timeout, require_fullscreen, instructions
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        duration_minutes, google_form_url, embed_url, is_active, auto_start_schedule, max_violations,
+        auto_finish_on_timeout, require_fullscreen, security_config, instructions
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       code,
       String(title).trim(),
@@ -871,10 +900,12 @@ router.post('/exams', requireAdmin, (req, res) => {
       Math.max(5, Number(duration_minutes || 90)),
       normalizedUrl.rawUrl,
       normalizedUrl.embedUrl,
-      is_active === false ? 0 : 1,
+      effectiveActive,
+      autoSched,
       Math.max(1, Number(max_violations || getSetting('default_max_violations', '3'))),
       auto_finish_on_timeout === false ? 0 : 1,
       require_fullscreen === false ? 0 : 1,
+      securityJson,
       String(instructions || '').trim()
     );
 
@@ -907,9 +938,11 @@ router.put('/exams/:id', requireAdmin, (req, res) => {
     duration_minutes,
     google_form_url,
     is_active,
+    auto_start_schedule,
     max_violations,
     auto_finish_on_timeout,
     require_fullscreen,
+    security_config,
     instructions,
     class_ids,
   } = req.body || {};
@@ -919,13 +952,27 @@ router.put('/exams/:id', requireAdmin, (req, res) => {
     return res.status(400).json({ error: normalizedUrl.error });
   }
 
+  const autoSched = auto_start_schedule ? 1 : 0;
+  const schedState = evaluateExamSchedule({
+    exam_date: String(exam_date).trim(),
+    start_time: String(start_time).trim(),
+    end_time: String(end_time).trim(),
+    auto_start_schedule: autoSched,
+    is_active: is_active ? 1 : 0,
+  });
+  const effectiveActive = autoSched ? (schedState.schedule_status === 'live' ? 1 : 0) : is_active ? 1 : 0;
+  const securityJson =
+    security_config && typeof security_config === 'object'
+      ? JSON.stringify(getEffectiveExamSecurityConfig({ security_config }))
+      : db.prepare('SELECT security_config FROM exams WHERE id = ?').get(examId)?.security_config || '';
+
   try {
     const info = db.prepare(`
       UPDATE exams
       SET exam_code = ?, title = ?, subject_id = ?, teacher_id = ?, exam_date = ?,
           start_time = ?, end_time = ?, duration_minutes = ?, google_form_url = ?,
-          embed_url = ?, is_active = ?, max_violations = ?, auto_finish_on_timeout = ?,
-          require_fullscreen = ?, instructions = ?, updated_at = datetime('now')
+          embed_url = ?, is_active = ?, auto_start_schedule = ?, max_violations = ?, auto_finish_on_timeout = ?,
+          require_fullscreen = ?, security_config = ?, instructions = ?, updated_at = datetime('now')
       WHERE id = ?
     `).run(
       String(exam_code).trim().toUpperCase(),
@@ -938,10 +985,12 @@ router.put('/exams/:id', requireAdmin, (req, res) => {
       Math.max(5, Number(duration_minutes || 90)),
       normalizedUrl.rawUrl,
       normalizedUrl.embedUrl,
-      is_active ? 1 : 0,
+      effectiveActive,
+      autoSched,
       Math.max(1, Number(max_violations || 3)),
       auto_finish_on_timeout ? 1 : 0,
       require_fullscreen ? 1 : 0,
+      securityJson,
       String(instructions || '').trim(),
       examId
     );
@@ -1105,6 +1154,7 @@ router.post('/sessions/:id/unlock-violation', requireAdmin, (req, res) => {
         rules_accepted_at = NULL,
         ended_at = NULL,
         violation_count = 0,
+        is_flagged_risk = 0,
         device_fingerprint = 'ADMIN_UNLOCKED',
         admin_notes = 'Akun dibuka & soal direset oleh admin (siap login ulang)'
     WHERE id = ?
@@ -1168,15 +1218,22 @@ router.delete('/sessions/:id', requireAdmin, (req, res) => {
 
 router.get('/violations', requireAdmin, (req, res) => {
   const rows = db.prepare(`
-    SELECT v.*, s.full_name as student_name, s.nisn, c.name as class_name,
-           e.title as exam_title, e.exam_code
+    SELECT v.*, s.full_name as student_name, s.nisn, s.is_locked_violation,
+           c.name as class_name,
+           e.title as exam_title, e.exam_code,
+           es.status as session_status, es.violation_count as current_violation_count, es.is_flagged_risk
     FROM violations v
     JOIN students s ON s.id = v.student_id
     JOIN classes c ON c.id = s.class_id
     JOIN exams e ON e.id = v.exam_id
+    LEFT JOIN exam_sessions es ON es.id = v.session_id
     ORDER BY v.id DESC
     LIMIT 200
-  `).all();
+  `).all().map((r) => ({
+    ...r,
+    is_locked_violation: Boolean(r.is_locked_violation),
+    is_flagged_risk: Boolean(r.is_flagged_risk),
+  }));
   res.json({ violations: rows });
 });
 
