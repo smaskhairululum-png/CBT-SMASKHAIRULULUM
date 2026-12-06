@@ -390,6 +390,48 @@ router.delete('/teachers/:id', requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
+router.post('/teachers/bulk-delete', requireAdmin, (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = [...new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) {
+    return res.status(400).json({ error: 'Pilih minimal satu guru untuk dihapus.' });
+  }
+
+  let deleted = 0;
+  const skippedNames = [];
+  const checkStmt = db.prepare(`
+    SELECT t.id, t.full_name, COUNT(e.id) as exam_count
+    FROM teachers t
+    LEFT JOIN exams e ON e.teacher_id = t.id
+    WHERE t.id = ?
+    GROUP BY t.id
+  `);
+  const delStmt = db.prepare('DELETE FROM teachers WHERE id = ?');
+
+  for (const id of ids) {
+    const row = checkStmt.get(id);
+    if (!row) continue;
+    if (row.exam_count > 0) {
+      skippedNames.push(`${row.full_name} (${row.exam_count} ujian)`);
+    } else {
+      const info = delStmt.run(id);
+      if (info.changes > 0) deleted++;
+    }
+  }
+
+  logActivity('admin', req.admin.id, 'teachers_bulk_deleted', { deleted, skipped: skippedNames.length }, getClientIp(req));
+  res.json({
+    ok: true,
+    deleted,
+    skipped: skippedNames.length,
+    skipped_names: skippedNames,
+    message:
+      skippedNames.length > 0
+        ? `${deleted} guru berhasil dihapus. ${skippedNames.length} guru tidak dapat dihapus karena masih terhubung dengan jadwal ujian: ${skippedNames.join(', ')}.`
+        : `${deleted} guru terpilih berhasil dihapus.`,
+  });
+});
+
 // ==================== SUBJECTS CRUD ====================
 
 router.get('/subjects', requireAdmin, (req, res) => {
@@ -587,6 +629,28 @@ router.delete('/students/:id', requireAdmin, (req, res) => {
   const info = db.prepare('DELETE FROM students WHERE id = ?').run(Number(req.params.id));
   if (info.changes === 0) return res.status(404).json({ error: 'Siswa tidak ditemukan.' });
   res.json({ ok: true });
+});
+
+router.post('/students/bulk-delete', requireAdmin, (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = [...new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) {
+    return res.status(400).json({ error: 'Pilih minimal satu siswa untuk dihapus.' });
+  }
+
+  const delStmt = db.prepare('DELETE FROM students WHERE id = ?');
+  let deleted = 0;
+  for (const id of ids) {
+    const info = delStmt.run(id);
+    if (info.changes > 0) deleted++;
+  }
+
+  logActivity('admin', req.admin.id, 'students_bulk_deleted', { deleted }, getClientIp(req));
+  res.json({
+    ok: true,
+    deleted,
+    message: `${deleted} siswa terpilih berhasil dihapus.`,
+  });
 });
 
 // Download Excel Template for Student Import

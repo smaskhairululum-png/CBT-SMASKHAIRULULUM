@@ -26,6 +26,8 @@ export function StudentsTab({ classes, onDataChanged }) {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({ nisn: '', full_name: '', class_id: '', gender: 'L', photo_url: '', is_active: true });
   const [feedback, setFeedback] = useState(null);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const fileInputRef = useRef(null);
 
   async function load() {
@@ -35,9 +37,53 @@ export function StudentsTab({ classes, onDataChanged }) {
       if (query.trim()) params.set('q', query.trim());
       if (classFilter) params.set('class_id', classFilter);
       const data = await apiRequest(`/api/admin/students?${params.toString()}`, { tokenType: 'admin' });
-      setStudents(data.students || []);
+      const list = data.students || [];
+      setStudents(list);
+      const validSet = new Set(list.map((s) => s.id));
+      setSelectedIds((prev) => prev.filter((id) => validSet.has(id)));
     } finally {
       setLoading(false);
+    }
+  }
+
+  const allStudentsSelected = students.length > 0 && students.every((s) => selectedIds.includes(s.id));
+
+  function toggleStudentSelect(id) {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function toggleSelectAllStudents() {
+    if (allStudentsSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(students.map((s) => s.id));
+    }
+  }
+
+  async function handleBulkDeleteStudents() {
+    if (!selectedIds.length) return;
+    if (
+      !window.confirm(
+        `Yakin ingin menghapus ${selectedIds.length} siswa terpilih secara massal? Seluruh sesi ujian dan log pelanggaran milik siswa tersebut juga akan terhapus.`
+      )
+    )
+      return;
+    setBulkDeleting(true);
+    setFeedback(null);
+    try {
+      const res = await apiRequest('/api/admin/students/bulk-delete', {
+        method: 'POST',
+        tokenType: 'admin',
+        body: { ids: selectedIds },
+      });
+      setSelectedIds([]);
+      setFeedback({ type: 'ok', text: res.message || `${res.deleted} siswa terpilih berhasil dihapus.` });
+      await load();
+      onDataChanged?.();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err.message });
+    } finally {
+      setBulkDeleting(false);
     }
   }
 
@@ -269,12 +315,75 @@ export function StudentsTab({ classes, onDataChanged }) {
         </select>
       </div>
 
-      {/* Table */}
+      {/* Bulk Selection Action Bar */}
+      {selectedIds.length > 0 && (
+        <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs sm:text-sm text-rose-100 font-semibold">
+            <span className="px-2.5 py-0.5 rounded-full bg-rose-500/30 border border-rose-400/50 font-mono-timer font-bold">
+              {selectedIds.length}
+            </span>
+            <span>siswa dipilih dari {students.length} data tampil</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {!allStudentsSelected && (
+              <button
+                type="button"
+                onClick={toggleSelectAllStudents}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Pilih Semua ({students.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
+            >
+              Batal Pilih
+            </button>
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={handleBulkDeleteStudents}
+              className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg cursor-pointer disabled:opacity-60"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{bulkDeleting ? 'Menghapus...' : `Hapus Terpilih (${selectedIds.length})`}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Table (Scrollable Multi-Select List) */}
       <div className="glass-card rounded-2xl overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="px-4 py-2.5 bg-slate-900/60 border-b border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+          <span>
+            Menampilkan <strong className="text-white">{students.length}</strong> siswa — centang kotak di sebelah kiri
+            untuk menghapus banyak sekaligus.
+          </span>
+          {students.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleSelectAllStudents}
+              className="text-cyan-400 hover:text-cyan-300 font-semibold cursor-pointer"
+            >
+              {allStudentsSelected ? 'Batal Pilih Semua' : 'Pilih Semua'}
+            </button>
+          )}
+        </div>
+        <div className="overflow-x-auto max-h-[65vh] overflow-y-auto">
           <table className="w-full text-left text-xs sm:text-sm">
-            <thead className="bg-slate-900/90 text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
+            <thead className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-800">
               <tr>
+                <th className="px-3 py-3 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allStudentsSelected}
+                    onChange={toggleSelectAllStudents}
+                    aria-label="Pilih semua siswa"
+                    className="w-4 h-4 rounded accent-cyan-500 cursor-pointer"
+                  />
+                </th>
                 <th className="px-4 py-3">NISN</th>
                 <th className="px-4 py-3">Nama Lengkap</th>
                 <th className="px-4 py-3">Kelas</th>
@@ -286,78 +395,93 @@ export function StudentsTab({ classes, onDataChanged }) {
             <tbody className="divide-y divide-slate-800/70">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
                     Memuat data siswa...
                   </td>
                 </tr>
               ) : students.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                  <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
                     Tidak ada data siswa yang cocok.
                   </td>
                 </tr>
               ) : (
-                students.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-800/30 transition">
-                    <td className="px-4 py-3 font-mono-timer text-cyan-300 font-semibold">{s.nisn}</td>
-                    <td className="px-4 py-3 font-semibold text-white">{s.full_name}</td>
-                    <td className="px-4 py-3">
-                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                        {s.class_name}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-slate-300">{s.gender}</td>
-                    <td className="px-4 py-3">
-                      {s.is_locked_violation ? (
-                        <span
-                          title={s.lock_reason || 'Terkunci akibat pelanggaran maksimal'}
-                          className="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-rose-500/20 text-rose-300 border-rose-500/50"
-                        >
-                          TERKUNCI (PELANGGARAN)
+                students.map((s) => {
+                  const isChecked = selectedIds.includes(s.id);
+                  return (
+                    <tr
+                      key={s.id}
+                      className={`hover:bg-slate-800/30 transition ${isChecked ? 'bg-cyan-500/10' : ''}`}
+                    >
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleStudentSelect(s.id)}
+                          aria-label={`Pilih ${s.full_name}`}
+                          className="w-4 h-4 rounded accent-cyan-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-4 py-3 font-mono-timer text-cyan-300 font-semibold">{s.nisn}</td>
+                      <td className="px-4 py-3 font-semibold text-white">{s.full_name}</td>
+                      <td className="px-4 py-3">
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                          {s.class_name}
                         </span>
-                      ) : (
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                            s.is_active
-                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                              : 'bg-slate-600/20 text-slate-400 border-slate-600/40'
-                          }`}
-                        >
-                          {s.is_active ? 'Aktif' : 'Nonaktif'}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-                      {s.is_locked_violation && (
+                      </td>
+                      <td className="px-4 py-3 text-slate-300">{s.gender}</td>
+                      <td className="px-4 py-3">
+                        {s.is_locked_violation ? (
+                          <span
+                            title={s.lock_reason || 'Terkunci akibat pelanggaran maksimal'}
+                            className="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-rose-500/20 text-rose-300 border-rose-500/50"
+                          >
+                            TERKUNCI (PELANGGARAN)
+                          </span>
+                        ) : (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                              s.is_active
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-slate-600/20 text-slate-400 border-slate-600/40'
+                            }`}
+                          >
+                            {s.is_active ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        {s.is_locked_violation && (
+                          <button
+                            type="button"
+                            onClick={() => handleResetLock(s)}
+                            className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            title="Reset soal & buka kunci akun siswa"
+                          >
+                            <Unlock className="w-3 h-3" />
+                            <span>Reset Kunci</span>
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleResetLock(s)}
-                          className="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 border border-amber-500/40 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                          title="Reset soal & buka kunci akun siswa"
+                          onClick={() => openEdit(s)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 cursor-pointer"
+                          title="Edit siswa"
                         >
-                          <Unlock className="w-3 h-3" />
-                          <span>Reset Kunci</span>
+                          <Pencil className="w-3.5 h-3.5" />
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openEdit(s)}
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 cursor-pointer"
-                        title="Edit siswa"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(s)}
-                        className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-rose-400 cursor-pointer"
-                        title="Hapus siswa"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(s)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-rose-400 cursor-pointer"
+                          title="Hapus siswa"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -670,11 +794,41 @@ export function TeachersTab({ teachers, onRefresh }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState({ nip: '', full_name: '', email: '', phone: '' });
+  const [search, setSearch] = useState('');
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [feedback, setFeedback] = useState(null);
   const [err, setErr] = useState('');
+
+  const filteredTeachers = teachers.filter((t) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(t.full_name || '').toLowerCase().includes(q) ||
+      String(t.nip || '').toLowerCase().includes(q) ||
+      String(t.email || '').toLowerCase().includes(q)
+    );
+  });
+
+  const allTeachersSelected =
+    filteredTeachers.length > 0 && filteredTeachers.every((t) => selectedIds.includes(t.id));
+
+  function toggleTeacherSelect(id) {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function toggleSelectAllTeachers() {
+    if (allTeachersSelected) {
+      setSelectedIds([]);
+    } else {
+      setSelectedIds(filteredTeachers.map((t) => t.id));
+    }
+  }
 
   async function handleSave(e) {
     e.preventDefault();
     setErr('');
+    setFeedback(null);
     try {
       if (editing) {
         await apiRequest(`/api/admin/teachers/${editing.id}`, { method: 'PUT', tokenType: 'admin', body: form });
@@ -691,11 +845,43 @@ export function TeachersTab({ teachers, onRefresh }) {
   async function handleDelete(t) {
     if (!window.confirm(`Hapus guru "${t.full_name}"?`)) return;
     setErr('');
+    setFeedback(null);
     try {
       await apiRequest(`/api/admin/teachers/${t.id}`, { method: 'DELETE', tokenType: 'admin' });
+      setSelectedIds((prev) => prev.filter((id) => id !== t.id));
       onRefresh();
     } catch (e2) {
       setErr(e2.message);
+    }
+  }
+
+  async function handleBulkDeleteTeachers() {
+    if (!selectedIds.length) return;
+    if (
+      !window.confirm(
+        `Yakin ingin menghapus ${selectedIds.length} guru terpilih secara massal? (Guru yang masih terhubung dengan jadwal ujian akan dilewati otomatis.)`
+      )
+    )
+      return;
+    setBulkDeleting(true);
+    setErr('');
+    setFeedback(null);
+    try {
+      const res = await apiRequest('/api/admin/teachers/bulk-delete', {
+        method: 'POST',
+        tokenType: 'admin',
+        body: { ids: selectedIds },
+      });
+      setSelectedIds([]);
+      setFeedback({
+        type: res.skipped > 0 ? 'warn' : 'ok',
+        text: res.message || `${res.deleted} guru berhasil dihapus.`,
+      });
+      onRefresh();
+    } catch (e2) {
+      setErr(e2.message);
+    } finally {
+      setBulkDeleting(false);
     }
   }
 
@@ -704,7 +890,7 @@ export function TeachersTab({ teachers, onRefresh }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-extrabold text-white">Manajemen Guru</h2>
-          <p className="text-xs text-slate-400">Kelola data guru pengampu mata pelajaran ujian.</p>
+          <p className="text-xs text-slate-400">Kelola data guru pengampu mata pelajaran ujian (mendukung hapus banyak sekaligus).</p>
         </div>
         <button
           type="button"
@@ -721,12 +907,99 @@ export function TeachersTab({ teachers, onRefresh }) {
       </div>
 
       {err && <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs">{err}</div>}
+      {feedback && (
+        <div
+          className={`p-3 rounded-xl text-xs flex items-center gap-2 border ${
+            feedback.type === 'ok'
+              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+              : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+          }`}
+        >
+          {feedback.type === 'ok' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+
+      {/* Search Teachers */}
+      <div className="glass-card rounded-2xl p-3.5 relative">
+        <Search className="w-4 h-4 text-slate-400 absolute left-6 top-1/2 -translate-y-1/2" />
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Cari guru berdasarkan Nama Lengkap, NIP, atau Email..."
+          className="w-full pl-9 pr-4 py-2 rounded-xl bg-slate-900/90 border border-slate-700 text-xs sm:text-sm text-white focus:outline-none focus:border-cyan-400"
+        />
+      </div>
+
+      {/* Bulk Selection Action Bar for Teachers */}
+      {selectedIds.length > 0 && (
+        <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs sm:text-sm text-rose-100 font-semibold">
+            <span className="px-2.5 py-0.5 rounded-full bg-rose-500/30 border border-rose-400/50 font-mono-timer font-bold">
+              {selectedIds.length}
+            </span>
+            <span>guru dipilih dari {filteredTeachers.length} data tampil</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {!allTeachersSelected && (
+              <button
+                type="button"
+                onClick={toggleSelectAllTeachers}
+                className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+              >
+                Pilih Semua ({filteredTeachers.length})
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedIds([])}
+              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
+            >
+              Batal Pilih
+            </button>
+            <button
+              type="button"
+              disabled={bulkDeleting}
+              onClick={handleBulkDeleteTeachers}
+              className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg cursor-pointer disabled:opacity-60"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{bulkDeleting ? 'Menghapus...' : `Hapus Terpilih (${selectedIds.length})`}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="glass-card rounded-2xl overflow-hidden">
-        <div className="overflow-x-auto">
+        <div className="px-4 py-2.5 bg-slate-900/60 border-b border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+          <span>
+            Menampilkan <strong className="text-white">{filteredTeachers.length}</strong> guru — centang kotak di
+            sebelah kiri untuk menghapus banyak sekaligus.
+          </span>
+          {filteredTeachers.length > 0 && (
+            <button
+              type="button"
+              onClick={toggleSelectAllTeachers}
+              className="text-cyan-400 hover:text-cyan-300 font-semibold cursor-pointer"
+            >
+              {allTeachersSelected ? 'Batal Pilih Semua' : 'Pilih Semua'}
+            </button>
+          )}
+        </div>
+        <div className="overflow-x-auto max-h-[65vh] overflow-y-auto">
           <table className="w-full text-left text-xs sm:text-sm">
-            <thead className="bg-slate-900/90 text-slate-400 text-[11px] uppercase border-b border-slate-800">
+            <thead className="sticky top-0 z-10 bg-slate-900/95 backdrop-blur text-slate-400 text-[11px] uppercase border-b border-slate-800">
               <tr>
+                <th className="px-3 py-3 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allTeachersSelected}
+                    onChange={toggleSelectAllTeachers}
+                    aria-label="Pilih semua guru"
+                    className="w-4 h-4 rounded accent-cyan-500 cursor-pointer"
+                  />
+                </th>
                 <th className="px-4 py-3">NIP</th>
                 <th className="px-4 py-3">Nama Lengkap</th>
                 <th className="px-4 py-3">Email</th>
@@ -735,34 +1008,61 @@ export function TeachersTab({ teachers, onRefresh }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
-              {teachers.map((t) => (
-                <tr key={t.id} className="hover:bg-slate-800/30">
-                  <td className="px-4 py-3 font-mono-timer text-cyan-300">{t.nip}</td>
-                  <td className="px-4 py-3 font-semibold text-white">{t.full_name}</td>
-                  <td className="px-4 py-3 text-slate-300">{t.email || '-'}</td>
-                  <td className="px-4 py-3 text-slate-300">{t.phone || '-'}</td>
-                  <td className="px-4 py-3 text-right space-x-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditing(t);
-                        setForm({ nip: t.nip, full_name: t.full_name, email: t.email || '', phone: t.phone || '' });
-                        setModalOpen(true);
-                      }}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(t)}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+              {filteredTeachers.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                    Tidak ada data guru yang cocok.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filteredTeachers.map((t) => {
+                  const isChecked = selectedIds.includes(t.id);
+                  return (
+                    <tr key={t.id} className={`hover:bg-slate-800/30 transition ${isChecked ? 'bg-cyan-500/10' : ''}`}>
+                      <td className="px-3 py-3">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleTeacherSelect(t.id)}
+                          aria-label={`Pilih ${t.full_name}`}
+                          className="w-4 h-4 rounded accent-cyan-500 cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-4 py-3 font-mono-timer text-cyan-300">{t.nip}</td>
+                      <td className="px-4 py-3 font-semibold text-white">
+                        {t.full_name}
+                        {t.exam_count > 0 && (
+                          <span className="ml-2 px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-semibold">
+                            {t.exam_count} ujian
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-slate-300">{t.email || '-'}</td>
+                      <td className="px-4 py-3 text-slate-300">{t.phone || '-'}</td>
+                      <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditing(t);
+                            setForm({ nip: t.nip, full_name: t.full_name, email: t.email || '', phone: t.phone || '' });
+                            setModalOpen(true);
+                          }}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(t)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
