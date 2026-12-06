@@ -246,11 +246,20 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-// Serve built React frontend in production
+// Serve built React frontend in production (never cache index.html so updates appear immediately on reload)
 if (fs.existsSync(DIST_DIR)) {
-  app.use(express.static(DIST_DIR));
+  app.use(
+    express.static(DIST_DIR, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('index.html')) {
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        }
+      },
+    })
+  );
   app.use((req, res, next) => {
     if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.sendFile('index.html', { root: DIST_DIR });
   });
 }

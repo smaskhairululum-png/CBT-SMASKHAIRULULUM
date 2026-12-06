@@ -254,6 +254,20 @@ export function StudentsTab({ classes, onDataChanged }) {
           </button>
           <button
             type="button"
+            disabled={selectedIds.length === 0 || bulkDeleting}
+            onClick={handleBulkDeleteStudents}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition ${
+              selectedIds.length > 0
+                ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-500 shadow-lg cursor-pointer'
+                : 'bg-slate-900/70 text-slate-500 border-slate-800 cursor-not-allowed'
+            }`}
+            title="Centang beberapa siswa pada tabel untuk menghapus banyak sekaligus"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Hapus Terpilih ({selectedIds.length})</span>
+          </button>
+          <button
+            type="button"
             onClick={openCreate}
             className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
           >
@@ -892,18 +906,34 @@ export function TeachersTab({ teachers, onRefresh }) {
           <h2 className="text-xl font-extrabold text-white">Manajemen Guru</h2>
           <p className="text-xs text-slate-400">Kelola data guru pengampu mata pelajaran ujian (mendukung hapus banyak sekaligus).</p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setEditing(null);
-            setForm({ nip: '', full_name: '', email: '', phone: '' });
-            setModalOpen(true);
-          }}
-          className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Tambah Guru</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={selectedIds.length === 0 || bulkDeleting}
+            onClick={handleBulkDeleteTeachers}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition ${
+              selectedIds.length > 0
+                ? 'bg-rose-600 hover:bg-rose-500 text-white border-rose-500 shadow-lg cursor-pointer'
+                : 'bg-slate-900/70 text-slate-500 border-slate-800 cursor-not-allowed'
+            }`}
+            title="Centang beberapa guru pada tabel untuk menghapus banyak sekaligus"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Hapus Terpilih ({selectedIds.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(null);
+              setForm({ nip: '', full_name: '', email: '', phone: '' });
+              setModalOpen(true);
+            }}
+            className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tambah Guru</span>
+          </button>
+        </div>
       </div>
 
       {err && <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs">{err}</div>}
@@ -1032,7 +1062,7 @@ export function TeachersTab({ teachers, onRefresh }) {
                       <td className="px-4 py-3 font-semibold text-white">
                         {t.full_name}
                         {t.exam_count > 0 && (
-                          <span className="ml-2 px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-semibold">
+                          <span className="ml-2 px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 text-[10px] font-semibold whitespace-nowrap inline-block">
                             {t.exam_count} ujian
                           </span>
                         )}
