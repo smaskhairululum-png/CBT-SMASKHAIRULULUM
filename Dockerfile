@@ -17,7 +17,6 @@ RUN npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit 
 
 COPY --from=builder /app/dist ./dist
 COPY server ./server
-COPY public ./public
 
 # Persistent volume mount target (/app/data holds SQLite DB & uploaded custom logos)
 RUN mkdir -p /app/data/uploads
