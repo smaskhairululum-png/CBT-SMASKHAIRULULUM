@@ -1200,6 +1200,94 @@ router.post('/broadcast-notice', requireAdmin, (req, res) => {
   res.json({ ok: true, delivered, message: `Pengumuman dikirim ke ${delivered} peserta ujian aktif.` });
 });
 
+// Admin bulk-resets multiple exam sessions & unlocks student accounts in one action
+router.post('/sessions/bulk-reset', requireAdmin, (req, res) => {
+  const rawIds = Array.isArray(req.body?.session_ids)
+    ? req.body.session_ids
+    : Array.isArray(req.body?.ids)
+    ? req.body.ids
+    : [];
+  const sessionIds = Array.from(
+    new Set(rawIds.map((v) => String(v || '').trim()).filter(Boolean))
+  );
+  if (!sessionIds.length) {
+    return res.status(400).json({ error: 'Pilih minimal satu sesi siswa untuk direset.' });
+  }
+
+  const mode = req.body?.mode === 'delete_session' ? 'delete_session' : 'unlock_violation';
+  const placeholders = sessionIds.map(() => '?').join(',');
+  const targetSessions = db
+    .prepare(`SELECT id, student_id FROM exam_sessions WHERE id IN (${placeholders})`)
+    .all(...sessionIds);
+
+  if (!targetSessions.length) {
+    return res.status(404).json({ error: 'Tidak ada sesi aktif yang ditemukan untuk direset.' });
+  }
+
+  const uniqueStudentIds = Array.from(new Set(targetSessions.map((s) => s.student_id)));
+  const foundSessionIds = targetSessions.map((s) => s.id);
+  const stuPlaceholders = uniqueStudentIds.map(() => '?').join(',');
+  const sesPlaceholders = foundSessionIds.map(() => '?').join(',');
+
+  // Unlock all affected student accounts
+  db.prepare(`
+    UPDATE students
+    SET is_active = 1, is_locked_violation = 0, lock_reason = '', updated_at = datetime('now')
+    WHERE id IN (${stuPlaceholders})
+  `).run(...uniqueStudentIds);
+
+  if (mode === 'delete_session') {
+    for (const sid of foundSessionIds) {
+      notifySession(sid, 'session_unlocked', {
+        session_id: sid,
+        message: 'Admin telah mereset total sesi ujian Anda. Silakan login kembali.',
+      });
+    }
+    db.prepare(`DELETE FROM exam_sessions WHERE id IN (${sesPlaceholders})`).run(...foundSessionIds);
+  } else {
+    db.prepare(`
+      UPDATE exam_sessions
+      SET status = 'belum_dimulai',
+          submission_status = 'belum_mengirim',
+          started_at = NULL,
+          ends_at = NULL,
+          rules_accepted_at = NULL,
+          ended_at = NULL,
+          violation_count = 0,
+          is_flagged_risk = 0,
+          device_fingerprint = 'ADMIN_UNLOCKED',
+          admin_notes = 'Reset massal: akun dibuka & soal direset oleh admin (siap login ulang)'
+      WHERE id IN (${sesPlaceholders})
+    `).run(...foundSessionIds);
+
+    for (const sid of foundSessionIds) {
+      notifySession(sid, 'session_unlocked', {
+        session_id: sid,
+        message: 'Admin telah mereset sesi dan membuka kunci akun Anda. Silakan login kembali.',
+      });
+    }
+  }
+
+  broadcastAdmin('session_updated', { bulk: true, count: foundSessionIds.length });
+  logActivity(
+    'admin',
+    req.admin.id,
+    'sessions_bulk_reset',
+    { mode, count: foundSessionIds.length, session_ids: foundSessionIds },
+    getClientIp(req)
+  );
+
+  res.json({
+    ok: true,
+    reset_count: foundSessionIds.length,
+    mode,
+    message:
+      mode === 'delete_session'
+        ? `${foundSessionIds.length} sesi siswa berhasil direset total & akun dibuka kembali.`
+        : `${foundSessionIds.length} siswa berhasil direset pelanggarannya, dibuka kunci akunnya, dan siap login ulang.`,
+  });
+});
+
 // Admin resets session completely (allows official re-attempt AND unlocks account if locked)
 router.delete('/sessions/:id', requireAdmin, (req, res) => {
   const session = db.prepare('SELECT student_id FROM exam_sessions WHERE id = ?').get(req.params.id);

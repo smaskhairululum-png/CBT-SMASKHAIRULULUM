@@ -215,6 +215,10 @@ async function runTests() {
   console.log('✓ 10. Optional Google Apps Script webhook authentication passed');
 
   // 11. Max-violation Auto-Lock & Logout test (temporarily ensure lock_and_logout, then restore)
+  const fajarExistingSessions = (await req('/api/admin/sessions', { headers: adminHeaders })).data.sessions || [];
+  for (const s of fajarExistingSessions.filter((x) => x.nisn === '0081234505')) {
+    await req(`/api/admin/sessions/${s.id}`, { method: 'DELETE', headers: adminHeaders });
+  }
   const prevAction = (await req('/api/admin/settings', { headers: adminHeaders })).data.settings.violation_limit_action;
   await req('/api/admin/settings', {
     method: 'PUT',
@@ -637,10 +641,75 @@ async function runTests() {
   await req(`/api/admin/exams/${secExamId}`, { method: 'DELETE', headers: adminHeaders });
   console.log('✓ 18. Per-exam granular security_config create, student sync, and update passed');
 
-  // Clean up test session
+  // Clean up earlier test session so Aisyah can start fresh in Test #19
   await req(`/api/admin/sessions/${sessionId}`, { method: 'DELETE', headers: adminHeaders });
 
-  console.log('\nALL 18 PER-EXAM SECURITY, AUTO-SCHEDULE, VIOLATION-RESET, BULK-DELETE & CBT API TESTS PASSED!');
+  // 19. Bulk Reset Sessions (both unlock_violation and delete_session modes)
+  const bulkStart1 = await req('/api/student/exam/start', {
+    method: 'POST',
+    body: {
+      student_id: studentLogin.data.student.id,
+      nisn: '0081234502',
+      exam_id: targetExam.id,
+      rules_accepted: true,
+      fullscreen_active: true,
+      device_fingerprint: 'test-bulk-reset-1',
+    },
+  });
+  const bulkStart2 = await req('/api/student/exam/start', {
+    method: 'POST',
+    body: {
+      student_id: fajarLogin.data.student.id,
+      nisn: '0081234505',
+      exam_id: fajarExam.id,
+      rules_accepted: true,
+      fullscreen_active: true,
+      device_fingerprint: 'test-bulk-reset-2',
+    },
+  });
+  assert.ok([200, 201].includes(bulkStart1.status));
+  assert.ok([200, 201].includes(bulkStart2.status));
+  const bulkSid1 = bulkStart1.data.session.id;
+  const bulkSid2 = bulkStart2.data.session.id;
+
+  // Trigger a violation on bulkSid2 so violation_count > 0
+  await req('/api/student/exam/violation', {
+    method: 'POST',
+    headers: { 'X-Session-Token': bulkStart2.data.session_token },
+    body: { violation_type: 'tab_switch', details: 'Uji reset banyak' },
+  });
+
+  // Bulk reset (unlock_violation mode) with duplicate IDs to verify deduplication
+  const bulkUnlock = await req('/api/admin/sessions/bulk-reset', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: { session_ids: [bulkSid1, bulkSid2, bulkSid2], mode: 'unlock_violation' },
+  });
+  assert.equal(bulkUnlock.status, 200);
+  assert.equal(bulkUnlock.data.reset_count, 2);
+
+  // Verify both sessions reset to belum_dimulai & 0 violations
+  const afterBulkUnlock = await req('/api/admin/sessions', { headers: adminHeaders });
+  const sCheck1 = afterBulkUnlock.data.sessions.find((s) => s.id === bulkSid1);
+  const sCheck2 = afterBulkUnlock.data.sessions.find((s) => s.id === bulkSid2);
+  assert.equal(sCheck1.status, 'belum_dimulai');
+  assert.equal(sCheck2.status, 'belum_dimulai');
+  assert.equal(sCheck2.violation_count, 0);
+
+  // Bulk reset (delete_session mode) removes both sessions completely
+  const bulkDelSessions = await req('/api/admin/sessions/bulk-reset', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: { session_ids: [bulkSid1, bulkSid2], mode: 'delete_session' },
+  });
+  assert.equal(bulkDelSessions.status, 200);
+  assert.equal(bulkDelSessions.data.reset_count, 2);
+  console.log('✓ 19. Bulk reset sessions (unlock_violation + deduplication + delete_session) passed');
+
+  // Clean up test session (if still exists)
+  await req(`/api/admin/sessions/${sessionId}`, { method: 'DELETE', headers: adminHeaders });
+
+  console.log('\nALL 19 BULK-RESET, PER-EXAM SECURITY, AUTO-SCHEDULE, BULK-DELETE & CBT API TESTS PASSED!');
 }
 
 runTests().catch((err) => {

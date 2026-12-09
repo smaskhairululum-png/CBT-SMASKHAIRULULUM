@@ -22,6 +22,8 @@ import {
   MonitorOff,
   Image as ImageIcon,
   Upload,
+  ListChecks,
+  Trash2,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -45,6 +47,9 @@ export function MonitoringTab({ exams, refreshSignal }) {
   const [simNisn, setSimNisn] = useState('');
   const [simCode, setSimCode] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [selectedSessionIds, setSelectedSessionIds] = useState([]);
+  const [selectedViolationIds, setSelectedViolationIds] = useState([]);
+  const [bulkResetting, setBulkResetting] = useState(false);
 
   async function loadAll() {
     const params = new URLSearchParams();
@@ -57,14 +62,112 @@ export function MonitoringTab({ exams, refreshSignal }) {
       apiRequest('/api/admin/violations', { tokenType: 'admin' }),
       apiRequest('/api/admin/verifications', { tokenType: 'admin' }),
     ]);
-    setSessions(sRes.sessions || []);
-    setViolations(vRes.violations || []);
+    const nextSessions = sRes.sessions || [];
+    const nextViolations = vRes.violations || [];
+    setSessions(nextSessions);
+    setViolations(nextViolations);
     setVerifications(verRes.verifications || []);
+
+    const validSessionSet = new Set(nextSessions.map((s) => s.id));
+    setSelectedSessionIds((prev) => prev.filter((id) => validSessionSet.has(id)));
+    const validViolationSet = new Set(nextViolations.filter((v) => v.session_id).map((v) => v.id));
+    setSelectedViolationIds((prev) => prev.filter((id) => validViolationSet.has(id)));
   }
 
   useEffect(() => {
     loadAll();
   }, [examFilter, statusFilter, refreshSignal]);
+
+  // Multi-select helpers for Sesi Peserta
+  const violatingSessions = sessions.filter(
+    (s) => s.status === 'terkunci_pelanggaran' || s.violation_count > 0 || s.is_flagged_risk
+  );
+  const allSessionsSelected =
+    sessions.length > 0 && sessions.every((s) => selectedSessionIds.includes(s.id));
+
+  function toggleSessionSelect(id) {
+    setSelectedSessionIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  function toggleSelectAllSessions() {
+    if (allSessionsSelected) {
+      setSelectedSessionIds([]);
+    } else {
+      setSelectedSessionIds(sessions.map((s) => s.id));
+    }
+  }
+
+  function selectViolatingSessions() {
+    setSelectedSessionIds(violatingSessions.map((s) => s.id));
+  }
+
+  // Multi-select helpers for Log Pelanggaran
+  const resettableViolations = violations.filter((v) => Boolean(v.session_id));
+  const activeViolatingLogs = resettableViolations.filter(
+    (v) =>
+      v.is_locked_violation ||
+      v.session_status === 'terkunci_pelanggaran' ||
+      v.is_flagged_risk ||
+      (v.current_violation_count || 0) > 0
+  );
+  const allViolationsSelected =
+    resettableViolations.length > 0 &&
+    resettableViolations.every((v) => selectedViolationIds.includes(v.id));
+  const selectedViolationSessionIds = Array.from(
+    new Set(
+      violations
+        .filter((v) => selectedViolationIds.includes(v.id) && v.session_id)
+        .map((v) => v.session_id)
+    )
+  );
+
+  function toggleViolationSelect(id) {
+    setSelectedViolationIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  }
+
+  function toggleSelectAllViolations() {
+    if (allViolationsSelected) {
+      setSelectedViolationIds([]);
+    } else {
+      setSelectedViolationIds(resettableViolations.map((v) => v.id));
+    }
+  }
+
+  function selectActiveViolatingLogs() {
+    setSelectedViolationIds(activeViolatingLogs.map((v) => v.id));
+  }
+
+  async function handleBulkReset(sessionIds, mode = 'unlock_violation') {
+    const uniqueIds = Array.from(new Set(sessionIds.filter(Boolean)));
+    if (!uniqueIds.length) return;
+    const confirmMsg =
+      mode === 'delete_session'
+        ? `Reset TOTAL ${uniqueIds.length} sesi siswa terpilih? Semua sesi tersebut akan dihapus, akun dibuka kembali, dan siswa dapat mengulang ujian dari awal.`
+        : `Reset pelanggaran & buka kunci akun untuk ${uniqueIds.length} siswa terpilih? Pelanggaran direset ke 0, kunci perangkat/akun dibuka, dan siswa siap login ulang.`;
+    if (!window.confirm(confirmMsg)) return;
+
+    setBulkResetting(true);
+    setFeedback('');
+    try {
+      const res = await apiRequest('/api/admin/sessions/bulk-reset', {
+        method: 'POST',
+        tokenType: 'admin',
+        body: { session_ids: uniqueIds, mode },
+      });
+      setFeedback(res.message || `${uniqueIds.length} sesi siswa berhasil direset.`);
+      setSelectedSessionIds([]);
+      setSelectedViolationIds([]);
+      await loadAll();
+    } catch (err) {
+      setFeedback('Gagal reset massal: ' + err.message);
+    } finally {
+      setBulkResetting(false);
+    }
+  }
 
   async function runSessionAction(id, action, confirmText, body = {}) {
     if (confirmText && !window.confirm(confirmText)) return;
@@ -250,11 +353,84 @@ export function MonitoringTab({ exams, refreshSignal }) {
             </button>
           </div>
 
+          {/* Toolbar List Pilih Banyak & Reset Banyak — Sesi Peserta */}
+          <div className="glass-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 border border-amber-500/25">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-200 mr-1">
+                <ListChecks className="w-4 h-4 text-amber-400" />
+                <span>Pilih Banyak:</span>
+              </span>
+              <button
+                type="button"
+                disabled={sessions.length === 0}
+                onClick={toggleSelectAllSessions}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-[11px] font-semibold border border-slate-700 cursor-pointer"
+              >
+                {allSessionsSelected ? 'Batal Pilih Semua' : `Pilih Semua (${sessions.length})`}
+              </button>
+              <button
+                type="button"
+                disabled={violatingSessions.length === 0}
+                onClick={selectViolatingSessions}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 disabled:opacity-40 text-amber-200 text-[11px] font-semibold border border-amber-500/40 cursor-pointer"
+              >
+                Pilih yang Melanggar / Terkunci ({violatingSessions.length})
+              </button>
+              {selectedSessionIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedSessionIds([])}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white text-[11px] font-semibold border border-slate-700 cursor-pointer"
+                >
+                  Kosongkan Pilihan
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-slate-300 px-2 py-1 rounded-lg bg-slate-900 border border-slate-800">
+                Terpilih: <strong className="text-amber-300">{selectedSessionIds.length}</strong> sesi
+              </span>
+              <button
+                type="button"
+                disabled={selectedSessionIds.length === 0 || bulkResetting}
+                onClick={() => handleBulkReset(selectedSessionIds, 'unlock_violation')}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                title="Reset pelanggaran, buka kunci akun/perangkat, dan reset soal untuk semua siswa terpilih"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>
+                  {bulkResetting ? 'Mereset...' : `Reset Banyak Siswa (${selectedSessionIds.length})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedSessionIds.length === 0 || bulkResetting}
+                onClick={() => handleBulkReset(selectedSessionIds, 'delete_session')}
+                className="px-3 py-1.5 rounded-xl bg-rose-600/80 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                title="Hapus total sesi ujian & buka kunci akun untuk semua siswa terpilih"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Reset Total Sesi ({selectedSessionIds.length})</span>
+              </button>
+            </div>
+          </div>
+
           <div className="glass-card rounded-2xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-900/90 text-slate-400 text-[11px] uppercase border-b border-slate-800">
                   <tr>
+                    <th className="px-3 py-3 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allSessionsSelected}
+                        disabled={sessions.length === 0}
+                        onChange={toggleSelectAllSessions}
+                        aria-label="Pilih semua sesi peserta"
+                        className="w-4 h-4 rounded accent-amber-400 cursor-pointer"
+                      />
+                    </th>
                     <th className="px-4 py-3">Siswa</th>
                     <th className="px-4 py-3">Ujian</th>
                     <th className="px-4 py-3">Status Ujian</th>
@@ -267,7 +443,7 @@ export function MonitoringTab({ exams, refreshSignal }) {
                 <tbody className="divide-y divide-slate-800/70">
                   {sessions.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                      <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
                         Belum ada sesi peserta ujian tercatat.
                       </td>
                     </tr>
@@ -275,11 +451,27 @@ export function MonitoringTab({ exams, refreshSignal }) {
                     sessions.map((s) => {
                       const st = EXAM_STATUS_META[s.status] || EXAM_STATUS_META.belum_dimulai;
                       const sub = SUBMISSION_STATUS_META[s.submission_status] || SUBMISSION_STATUS_META.belum_mengirim;
+                      const isChecked = selectedSessionIds.includes(s.id);
                       return (
                         <tr
                           key={s.id}
-                          className={`hover:bg-slate-800/30 ${s.is_flagged_risk ? 'bg-rose-950/20' : ''}`}
+                          className={`hover:bg-slate-800/30 ${
+                            isChecked
+                              ? 'bg-amber-500/10'
+                              : s.is_flagged_risk
+                              ? 'bg-rose-950/20'
+                              : ''
+                          }`}
                         >
+                          <td className="px-3 py-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleSessionSelect(s.id)}
+                              aria-label={`Pilih sesi ${s.student_name}`}
+                              className="w-4 h-4 rounded accent-amber-400 cursor-pointer"
+                            />
+                          </td>
                           <td className="px-4 py-3">
                             <p className="font-bold text-white">{s.student_name}</p>
                             <p className="text-[11px] text-slate-400 font-mono-timer">
@@ -416,36 +608,119 @@ export function MonitoringTab({ exams, refreshSignal }) {
       )}
 
       {subTab === 'violations' && (
-        <div className="glass-card rounded-2xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-900/90 text-slate-400 text-[11px] uppercase border-b border-slate-800">
-                <tr>
-                  <th className="px-4 py-3">Waktu Kejadian</th>
-                  <th className="px-4 py-3">Siswa</th>
-                  <th className="px-4 py-3">Ujian</th>
-                  <th className="px-4 py-3">Jenis &amp; Penjelasan Pelanggaran</th>
-                  <th className="px-4 py-3">Tingkat</th>
-                  <th className="px-4 py-3">Durasi</th>
-                  <th className="px-4 py-3 text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/70">
-                {violations.length === 0 ? (
+        <div className="space-y-3">
+          {/* Toolbar List Pilih Banyak & Reset Banyak — Log Pelanggaran */}
+          <div className="glass-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 border border-amber-500/25">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-200 mr-1">
+                <ListChecks className="w-4 h-4 text-amber-400" />
+                <span>Pilih Banyak:</span>
+              </span>
+              <button
+                type="button"
+                disabled={resettableViolations.length === 0}
+                onClick={toggleSelectAllViolations}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-[11px] font-semibold border border-slate-700 cursor-pointer"
+              >
+                {allViolationsSelected
+                  ? 'Batal Pilih Semua'
+                  : `Pilih Semua (${resettableViolations.length})`}
+              </button>
+              <button
+                type="button"
+                disabled={activeViolatingLogs.length === 0}
+                onClick={selectActiveViolatingLogs}
+                className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 disabled:opacity-40 text-amber-200 text-[11px] font-semibold border border-amber-500/40 cursor-pointer"
+              >
+                Pilih yang Terkunci / Melanggar ({activeViolatingLogs.length})
+              </button>
+              {selectedViolationIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedViolationIds([])}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white text-[11px] font-semibold border border-slate-700 cursor-pointer"
+                >
+                  Kosongkan Pilihan
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-slate-300 px-2 py-1 rounded-lg bg-slate-900 border border-slate-800">
+                Terpilih: <strong className="text-amber-300">{selectedViolationIds.length}</strong> log (
+                <strong className="text-cyan-300">{selectedViolationSessionIds.length}</strong> sesi siswa)
+              </span>
+              <button
+                type="button"
+                disabled={selectedViolationSessionIds.length === 0 || bulkResetting}
+                onClick={() => handleBulkReset(selectedViolationSessionIds, 'unlock_violation')}
+                className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                title="Reset pelanggaran, buka kunci akun & reset soal untuk semua siswa yang dipilih"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>
+                  {bulkResetting
+                    ? 'Mereset...'
+                    : `Reset Banyak Siswa (${selectedViolationSessionIds.length})`}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="glass-card rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-900/90 text-slate-400 text-[11px] uppercase border-b border-slate-800">
                   <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                      Belum ada pelanggaran tercatat.
-                    </td>
+                    <th className="px-3 py-3 w-10 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allViolationsSelected}
+                        disabled={resettableViolations.length === 0}
+                        onChange={toggleSelectAllViolations}
+                        aria-label="Pilih semua log pelanggaran"
+                        className="w-4 h-4 rounded accent-amber-400 cursor-pointer"
+                      />
+                    </th>
+                    <th className="px-4 py-3">Waktu Kejadian</th>
+                    <th className="px-4 py-3">Siswa</th>
+                    <th className="px-4 py-3">Ujian</th>
+                    <th className="px-4 py-3">Jenis &amp; Penjelasan Pelanggaran</th>
+                    <th className="px-4 py-3">Tingkat</th>
+                    <th className="px-4 py-3">Durasi</th>
+                    <th className="px-4 py-3 text-right">Aksi</th>
                   </tr>
-                ) : (
-                  violations.map((v) => {
-                    const needsReset =
-                      v.is_locked_violation ||
-                      v.session_status === 'terkunci_pelanggaran' ||
-                      v.is_flagged_risk ||
-                      (v.current_violation_count || 0) > 0;
-                    return (
-                      <tr key={v.id} className="hover:bg-slate-800/30">
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {violations.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
+                        Belum ada pelanggaran tercatat.
+                      </td>
+                    </tr>
+                  ) : (
+                    violations.map((v) => {
+                      const needsReset =
+                        v.is_locked_violation ||
+                        v.session_status === 'terkunci_pelanggaran' ||
+                        v.is_flagged_risk ||
+                        (v.current_violation_count || 0) > 0;
+                      const isChecked = selectedViolationIds.includes(v.id);
+                      return (
+                        <tr
+                          key={v.id}
+                          className={`hover:bg-slate-800/30 ${isChecked ? 'bg-amber-500/10' : ''}`}
+                        >
+                          <td className="px-3 py-3 text-center">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              disabled={!v.session_id}
+                              onChange={() => toggleViolationSelect(v.id)}
+                              aria-label={`Pilih pelanggaran ${v.student_name}`}
+                              className="w-4 h-4 rounded accent-amber-400 disabled:opacity-30 cursor-pointer"
+                            />
+                          </td>
                         <td className="px-4 py-3 text-slate-300 whitespace-nowrap">
                           {formatDateTimeID(v.occurred_at)}
                         </td>
@@ -510,12 +785,13 @@ export function MonitoringTab({ exams, refreshSignal }) {
                             <span className="text-[11px] text-slate-500">Sudah direset</span>
                           )}
                         </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
