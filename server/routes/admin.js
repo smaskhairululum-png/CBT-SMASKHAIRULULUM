@@ -496,7 +496,7 @@ router.delete('/subjects/:id', requireAdmin, (req, res) => {
 // ==================== STUDENTS CRUD + EXCEL IMPORT/EXPORT ====================
 
 router.get('/students', requireAdmin, (req, res) => {
-  const { q, class_id } = req.query;
+  const { q, class_id, status } = req.query;
   let sql = `
     SELECT s.*, c.name as class_name, c.grade_level
     FROM students s
@@ -514,39 +514,62 @@ router.get('/students', requireAdmin, (req, res) => {
     sql += ` AND s.class_id = ?`;
     params.push(Number(class_id));
   }
+  if (status === 'blocked') {
+    sql += ` AND s.is_blocked_exam = 1`;
+  } else if (status === 'locked_violation') {
+    sql += ` AND s.is_locked_violation = 1`;
+  } else if (status === 'inactive') {
+    sql += ` AND s.is_active = 0`;
+  } else if (status === 'active') {
+    sql += ` AND s.is_active = 1 AND s.is_blocked_exam = 0 AND s.is_locked_violation = 0`;
+  }
   sql += ` ORDER BY c.name ASC, s.full_name ASC`;
 
   const students = db.prepare(sql).all(...params).map((s) => ({
     ...s,
     is_active: Boolean(s.is_active),
     is_locked_violation: Boolean(s.is_locked_violation),
+    is_blocked_exam: Boolean(s.is_blocked_exam),
+    block_reason: s.block_reason || '',
   }));
   res.json({ students });
 });
 
 router.post('/students', requireAdmin, (req, res) => {
-  const { nisn, full_name, class_id, gender, photo_url, is_active } = req.body || {};
+  const { nisn, full_name, class_id, gender, photo_url, is_active, is_blocked_exam, block_reason } = req.body || {};
   const cleanNisn = normalizeNisn(nisn);
   if (!cleanNisn || !full_name || !class_id) {
     return res.status(400).json({ error: 'NISN, Nama Lengkap, dan Kelas wajib diisi.' });
   }
   try {
+    const blockedFlag = is_blocked_exam ? 1 : 0;
+    const cleanBlockReason = blockedFlag ? String(block_reason || '').trim().slice(0, 240) : '';
     const info = db.prepare(`
-      INSERT INTO students (nisn, full_name, class_id, gender, photo_url, is_active)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO students (nisn, full_name, class_id, gender, photo_url, is_active, is_blocked_exam, block_reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       cleanNisn,
       String(full_name).trim(),
       Number(class_id),
       gender === 'P' ? 'P' : 'L',
       String(photo_url || '').trim(),
-      is_active === false ? 0 : 1
+      is_active === false ? 0 : 1,
+      blockedFlag,
+      cleanBlockReason
     );
     const created = db.prepare(`
       SELECT s.*, c.name as class_name FROM students s JOIN classes c ON c.id = s.class_id WHERE s.id = ?
     `).get(Number(info.lastInsertRowid));
-    logActivity('admin', req.admin.id, 'student_created', { nisn: cleanNisn }, getClientIp(req));
-    res.status(201).json({ student: created });
+    logActivity('admin', req.admin.id, 'student_created', { nisn: cleanNisn, is_blocked_exam: Boolean(blockedFlag) }, getClientIp(req));
+    res.status(201).json({
+      student: {
+        ...created,
+        is_active: Boolean(created.is_active),
+        is_locked_violation: Boolean(created.is_locked_violation),
+        is_blocked_exam: Boolean(created.is_blocked_exam),
+        block_reason: created.block_reason || '',
+      },
+    });
   } catch (err) {
     if (err.message.includes('UNIQUE')) return res.status(409).json({ error: 'NISN sudah terdaftar.' });
     res.status(500).json({ error: err.message });
@@ -554,18 +577,23 @@ router.post('/students', requireAdmin, (req, res) => {
 });
 
 router.put('/students/:id', requireAdmin, (req, res) => {
-  const { nisn, full_name, class_id, gender, photo_url, is_active } = req.body || {};
+  const { nisn, full_name, class_id, gender, photo_url, is_active, is_blocked_exam, block_reason } = req.body || {};
   const cleanNisn = normalizeNisn(nisn);
   if (!cleanNisn || !full_name || !class_id) {
     return res.status(400).json({ error: 'NISN, Nama Lengkap, dan Kelas wajib diisi.' });
   }
   try {
     const activeFlag = is_active === false ? 0 : 1;
+    const hasBlockedField = typeof is_blocked_exam === 'boolean';
+    const blockedFlag = is_blocked_exam ? 1 : 0;
+    const cleanBlockReason = blockedFlag ? String(block_reason || '').trim().slice(0, 240) : '';
     const info = db.prepare(`
       UPDATE students
       SET nisn = ?, full_name = ?, class_id = ?, gender = ?, photo_url = ?, is_active = ?,
           is_locked_violation = CASE WHEN ? = 1 THEN 0 ELSE is_locked_violation END,
           lock_reason = CASE WHEN ? = 1 THEN '' ELSE lock_reason END,
+          is_blocked_exam = CASE WHEN ? = 1 THEN ? ELSE is_blocked_exam END,
+          block_reason = CASE WHEN ? = 1 THEN ? ELSE block_reason END,
           updated_at = datetime('now')
       WHERE id = ?
     `).run(
@@ -577,6 +605,10 @@ router.put('/students/:id', requireAdmin, (req, res) => {
       activeFlag,
       activeFlag,
       activeFlag,
+      hasBlockedField ? 1 : 0,
+      blockedFlag,
+      hasBlockedField ? 1 : 0,
+      cleanBlockReason,
       Number(req.params.id)
     );
     if (info.changes === 0) return res.status(404).json({ error: 'Siswa tidak ditemukan.' });
@@ -590,14 +622,150 @@ router.put('/students/:id', requireAdmin, (req, res) => {
         WHERE student_id = ? AND status = 'terkunci_pelanggaran'
       `).run(Number(req.params.id));
     }
+    if (hasBlockedField && blockedFlag === 1) {
+      cancelActiveSessionsForBlockedStudents([Number(req.params.id)], cleanBlockReason);
+    }
     const updated = db.prepare(`
       SELECT s.*, c.name as class_name FROM students s JOIN classes c ON c.id = s.class_id WHERE s.id = ?
     `).get(Number(req.params.id));
-    res.json({ student: updated });
+    res.json({
+      student: {
+        ...updated,
+        is_active: Boolean(updated.is_active),
+        is_locked_violation: Boolean(updated.is_locked_violation),
+        is_blocked_exam: Boolean(updated.is_blocked_exam),
+        block_reason: updated.block_reason || '',
+      },
+    });
   } catch (err) {
     if (err.message.includes('UNIQUE')) return res.status(409).json({ error: 'NISN sudah digunakan siswa lain.' });
     res.status(500).json({ error: err.message });
   }
+});
+
+function cancelActiveSessionsForBlockedStudents(studentIds, reasonText) {
+  if (!studentIds.length) return 0;
+  const nowIso = new Date().toISOString();
+  const placeholders = studentIds.map(() => '?').join(',');
+  const activeSessions = db
+    .prepare(`
+      SELECT id, student_id FROM exam_sessions
+      WHERE student_id IN (${placeholders})
+        AND status IN ('sedang_berlangsung', 'menunggu_konfirmasi', 'menunggu_verifikasi')
+    `)
+    .all(...studentIds);
+
+  const note = `Diblokir dari ujian oleh Admin${reasonText ? `: ${reasonText}` : ''}`;
+  for (const sess of activeSessions) {
+    db.prepare(`
+      UPDATE exam_sessions
+      SET status = 'dibatalkan_admin',
+          ended_at = COALESCE(ended_at, ?),
+          admin_notes = ?
+      WHERE id = ?
+    `).run(nowIso, note, sess.id);
+
+    notifySession(sess.id, 'session_cancelled', {
+      session_id: sess.id,
+      status: 'dibatalkan_admin',
+      reason: `AKSES UJIAN DIBLOKIR: ${reasonText || 'Akun Anda dikunci oleh Admin/Panitia sehingga tidak diikutkan pada ujian ini.'}`,
+    });
+  }
+  return activeSessions.length;
+}
+
+// Admin blocks or unblocks a single student from participating in exams
+router.post('/students/:id/toggle-block', requireAdmin, (req, res) => {
+  const studentId = Number(req.params.id);
+  const student = db.prepare('SELECT id, full_name, nisn, is_blocked_exam FROM students WHERE id = ?').get(studentId);
+  if (!student) return res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+
+  const nextBlocked =
+    typeof req.body?.blocked === 'boolean' ? req.body.blocked : !Boolean(student.is_blocked_exam);
+  const reason = nextBlocked
+    ? String(req.body?.reason || 'Tidak diikutkan ujian oleh Admin/Panitia Ujian.').trim().slice(0, 240)
+    : '';
+
+  db.prepare(`
+    UPDATE students
+    SET is_blocked_exam = ?, block_reason = ?, updated_at = datetime('now')
+    WHERE id = ?
+  `).run(nextBlocked ? 1 : 0, reason, studentId);
+
+  let cancelledSessions = 0;
+  if (nextBlocked) {
+    cancelledSessions = cancelActiveSessionsForBlockedStudents([studentId], reason);
+  }
+
+  broadcastAdmin('session_updated', { student_id: studentId, blocked: nextBlocked });
+  logActivity(
+    'admin',
+    req.admin.id,
+    nextBlocked ? 'student_exam_blocked' : 'student_exam_unblocked',
+    { student_id: studentId, nisn: student.nisn, reason, cancelled_sessions: cancelledSessions },
+    getClientIp(req)
+  );
+
+  res.json({
+    ok: true,
+    is_blocked_exam: nextBlocked,
+    block_reason: reason,
+    cancelled_sessions: cancelledSessions,
+    message: nextBlocked
+      ? `${student.full_name} berhasil diblokir / dikunci dari ujian.${
+          cancelledSessions > 0 ? ` (${cancelledSessions} sesi aktif langsung dihentikan)` : ''
+        }`
+      : `Blokir ujian untuk ${student.full_name} berhasil dibuka. Siswa kini dapat mengikuti ujian kembali.`,
+  });
+});
+
+// Admin bulk-blocks or bulk-unblocks multiple selected students from exams
+router.post('/students/bulk-block', requireAdmin, (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = [...new Set(rawIds.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) {
+    return res.status(400).json({ error: 'Pilih minimal satu siswa terlebih dahulu.' });
+  }
+
+  const nextBlocked = req.body?.blocked !== false;
+  const reason = nextBlocked
+    ? String(req.body?.reason || 'Tidak diikutkan ujian oleh Admin/Panitia Ujian.').trim().slice(0, 240)
+    : '';
+
+  const placeholders = ids.map(() => '?').join(',');
+  const info = db
+    .prepare(`
+      UPDATE students
+      SET is_blocked_exam = ?, block_reason = ?, updated_at = datetime('now')
+      WHERE id IN (${placeholders})
+    `)
+    .run(nextBlocked ? 1 : 0, reason, ...ids);
+
+  let cancelledSessions = 0;
+  if (nextBlocked) {
+    cancelledSessions = cancelActiveSessionsForBlockedStudents(ids, reason);
+  }
+
+  broadcastAdmin('session_updated', { bulk_block: true, blocked: nextBlocked, count: info.changes });
+  logActivity(
+    'admin',
+    req.admin.id,
+    nextBlocked ? 'students_bulk_blocked' : 'students_bulk_unblocked',
+    { count: info.changes, reason, cancelled_sessions: cancelledSessions },
+    getClientIp(req)
+  );
+
+  res.json({
+    ok: true,
+    updated: info.changes,
+    is_blocked_exam: nextBlocked,
+    cancelled_sessions: cancelledSessions,
+    message: nextBlocked
+      ? `${info.changes} siswa berhasil diblokir / dikunci agar tidak dapat mengikuti ujian.${
+          cancelledSessions > 0 ? ` (${cancelledSessions} sesi aktif dihentikan)` : ''
+        }`
+      : `Blokir ujian berhasil dibuka untuk ${info.changes} siswa terpilih.`,
+  });
 });
 
 // Admin resets a violation-locked student account & resets their locked exam sessions

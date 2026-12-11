@@ -78,6 +78,8 @@ export function initSchema() {
       is_active INTEGER NOT NULL DEFAULT 1,
       is_locked_violation INTEGER NOT NULL DEFAULT 0,
       lock_reason TEXT DEFAULT '',
+      is_blocked_exam INTEGER NOT NULL DEFAULT 0,
+      block_reason TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (class_id) REFERENCES classes(id) ON DELETE RESTRICT
@@ -213,6 +215,12 @@ export function initSchema() {
   }
   if (!studentCols.includes('lock_reason')) {
     db.exec(`ALTER TABLE students ADD COLUMN lock_reason TEXT DEFAULT ''`);
+  }
+  if (!studentCols.includes('is_blocked_exam')) {
+    db.exec(`ALTER TABLE students ADD COLUMN is_blocked_exam INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!studentCols.includes('block_reason')) {
+    db.exec(`ALTER TABLE students ADD COLUMN block_reason TEXT DEFAULT ''`);
   }
   const examCols = db.prepare(`PRAGMA table_info(exams)`).all().map((c) => c.name);
   if (!examCols.includes('auto_start_schedule')) {

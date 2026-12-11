@@ -706,10 +706,78 @@ async function runTests() {
   assert.equal(bulkDelSessions.data.reset_count, 2);
   console.log('✓ 19. Bulk reset sessions (unlock_violation + deduplication + delete_session) passed');
 
+  // 20. Student Exam Block / Lock (Single & Bulk) + Login Rejection (403) + Status Filter + Unblock
+  const fajarId = fajarLogin.data.student.id;
+  const aisyahId = studentLogin.data.student.id;
+
+  const singleBlock = await req(`/api/admin/students/${fajarId}/toggle-block`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: { blocked: true, reason: 'Belum menyelesaikan administrasi' },
+  });
+  assert.equal(singleBlock.status, 200);
+  assert.equal(singleBlock.data.is_blocked_exam, true);
+
+  // Blocked student cannot login (403 with blocked: true & custom reason)
+  const blockedLogin = await req('/api/student/login', {
+    method: 'POST',
+    body: { full_name: 'Fajar Nugroho', nisn: '0081234505', device_fingerprint: 'test-block-check' },
+  });
+  assert.equal(blockedLogin.status, 403);
+  assert.equal(blockedLogin.data.blocked, true);
+  assert.ok(String(blockedLogin.data.error || '').includes('Belum menyelesaikan administrasi'));
+
+  // Admin status=blocked filter returns Fajar
+  const blockedList = await req('/api/admin/students?status=blocked', { headers: adminHeaders });
+  assert.equal(blockedList.status, 200);
+  assert.ok(blockedList.data.students.some((s) => s.id === fajarId && s.is_blocked_exam === true));
+
+  // Unblock Fajar -> login works again (200)
+  const singleUnblock = await req(`/api/admin/students/${fajarId}/toggle-block`, {
+    method: 'POST',
+    headers: adminHeaders,
+    body: { blocked: false },
+  });
+  assert.equal(singleUnblock.status, 200);
+  const unblockedLogin = await req('/api/student/login', {
+    method: 'POST',
+    body: { full_name: 'Fajar Nugroho', nisn: '0081234505', device_fingerprint: 'test-block-check' },
+  });
+  assert.equal(unblockedLogin.status, 200);
+
+  // Bulk block 2 students -> both blocked (403), then bulk unblock -> restored
+  const bulkBlk = await req('/api/admin/students/bulk-block', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: { ids: [aisyahId, fajarId], blocked: true, reason: 'Tidak diikutkan ujian susulan' },
+  });
+  assert.equal(bulkBlk.status, 200);
+  assert.equal(bulkBlk.data.updated, 2);
+
+  const blkAisyah = await req('/api/student/login', {
+    method: 'POST',
+    body: { full_name: 'Aisyah Putri Ramadhani', nisn: '0081234502', device_fingerprint: 'test-block-a' },
+  });
+  const blkFajar = await req('/api/student/login', {
+    method: 'POST',
+    body: { full_name: 'Fajar Nugroho', nisn: '0081234505', device_fingerprint: 'test-block-f' },
+  });
+  assert.equal(blkAisyah.status, 403);
+  assert.equal(blkFajar.status, 403);
+
+  const bulkUnblk = await req('/api/admin/students/bulk-block', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: { ids: [aisyahId, fajarId], blocked: false },
+  });
+  assert.equal(bulkUnblk.status, 200);
+  assert.equal(bulkUnblk.data.updated, 2);
+  console.log('✓ 20. Student exam block/lock (single & bulk), 403 rejection, status filter & unblock passed');
+
   // Clean up test session (if still exists)
   await req(`/api/admin/sessions/${sessionId}`, { method: 'DELETE', headers: adminHeaders });
 
-  console.log('\nALL 19 BULK-RESET, PER-EXAM SECURITY, AUTO-SCHEDULE, BULK-DELETE & CBT API TESTS PASSED!');
+  console.log('\nALL 20 STUDENT-BLOCK, BULK-RESET, PER-EXAM SECURITY, AUTO-SCHEDULE & CBT API TESTS PASSED!');
 }
 
 runTests().catch((err) => {

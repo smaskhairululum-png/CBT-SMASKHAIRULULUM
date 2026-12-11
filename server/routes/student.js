@@ -137,6 +137,15 @@ function authenticateSession(req, res, next) {
   if (!session) {
     return res.status(401).json({ error: 'Sesi tidak valid atau telah digantikan. Silakan login kembali.' });
   }
+  const stuBlock = db.prepare('SELECT is_blocked_exam, block_reason FROM students WHERE id = ?').get(session.student_id);
+  if (stuBlock?.is_blocked_exam) {
+    return res.status(403).json({
+      blocked: true,
+      error: `AKSES UJIAN DIBLOKIR: ${
+        stuBlock.block_reason || 'Anda tidak diikutkan dalam ujian ini oleh Admin/Panitia Ujian.'
+      }`,
+    });
+  }
   session = enforceTimeoutIfExpired(session);
   req.examSession = session;
   next();
@@ -181,6 +190,17 @@ router.post('/login', (req, res) => {
     logActivity('student', cleanNisn, 'login_failed_nisn', { full_name }, getClientIp(req));
     return res.status(401).json({
       error: 'NISN tidak terdaftar pada database siswa SMA KHAIRUL ULUM. Periksa kembali NISN Anda.',
+    });
+  }
+
+  if (student.is_blocked_exam) {
+    logActivity('student', student.id, 'login_blocked_by_admin', { nisn: cleanNisn, reason: student.block_reason || '' }, getClientIp(req));
+    return res.status(403).json({
+      blocked: true,
+      error:
+        `AKSES UJIAN DIBLOKIR: ${
+          student.block_reason || 'Akun Anda dikunci oleh Admin/Panitia sehingga tidak diikutkan pada ujian ini.'
+        } Silakan hubungi Panitia/Admin Ujian untuk informasi lebih lanjut.`,
     });
   }
 
@@ -367,8 +387,16 @@ router.get('/exams', (req, res) => {
   const studentId = Number(req.query.student_id);
   const nisn = normalizeNisn(req.query.nisn || '');
   if (!studentId || !nisn) return res.status(400).json({ error: 'Parameter siswa tidak valid.' });
-  const student = db.prepare('SELECT id, class_id FROM students WHERE id = ? AND nisn = ?').get(studentId, nisn);
+  const student = db.prepare('SELECT id, class_id, is_blocked_exam, block_reason FROM students WHERE id = ? AND nisn = ?').get(studentId, nisn);
   if (!student) return res.status(404).json({ error: 'Siswa tidak ditemukan.' });
+  if (student.is_blocked_exam) {
+    return res.status(403).json({
+      blocked: true,
+      error: `AKSES UJIAN DIBLOKIR: ${
+        student.block_reason || 'Akun Anda dikunci oleh Admin/Panitia sehingga tidak diikutkan pada ujian ini.'
+      }`,
+    });
+  }
   res.json({
     exams: getExamsForStudent(student.id, student.class_id),
     server_now: new Date().toISOString(),
@@ -402,6 +430,14 @@ router.post('/exam/start', (req, res) => {
 
   if (!student) {
     return res.status(401).json({ error: 'Identitas siswa tidak valid.' });
+  }
+  if (student.is_blocked_exam) {
+    return res.status(403).json({
+      blocked: true,
+      error: `AKSES UJIAN DIBLOKIR: ${
+        student.block_reason || 'Akun Anda dikunci oleh Admin/Panitia sehingga tidak diikutkan pada ujian ini.'
+      } Hubungi Panitia/Admin Ujian.`,
+    });
   }
   if (student.is_locked_violation || !student.is_active) {
     return res.status(403).json({

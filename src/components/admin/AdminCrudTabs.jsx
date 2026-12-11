@@ -13,21 +13,42 @@ import {
   CheckCircle2,
   AlertCircle,
   Unlock,
+  Lock,
+  Ban,
 } from 'lucide-react';
 import { apiRequest, getAdminToken } from '../../lib/api';
+
+const BLOCK_REASON_PRESETS = [
+  'Belum menyelesaikan administrasi sekolah',
+  'Tidak diikutkan pada jadwal ujian ini',
+  'Sedang izin / sakit / dispensasi',
+  'Tidak memenuhi syarat kehadiran minimal',
+];
 
 // ==================== B. MANAJEMEN SISWA ====================
 export function StudentsTab({ classes, onDataChanged }) {
   const [students, setStudents] = useState([]);
   const [query, setQuery] = useState('');
   const [classFilter, setClassFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [form, setForm] = useState({ nisn: '', full_name: '', class_id: '', gender: 'L', photo_url: '', is_active: true });
+  const [form, setForm] = useState({
+    nisn: '',
+    full_name: '',
+    class_id: '',
+    gender: 'L',
+    photo_url: '',
+    is_active: true,
+    is_blocked_exam: false,
+    block_reason: '',
+  });
   const [feedback, setFeedback] = useState(null);
   const [selectedIds, setSelectedIds] = useState([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkBlocking, setBulkBlocking] = useState(false);
+  const [blockModal, setBlockModal] = useState(null); // { mode: 'single' | 'bulk', student?, ids?, reason }
   const fileInputRef = useRef(null);
 
   async function load() {
@@ -36,6 +57,7 @@ export function StudentsTab({ classes, onDataChanged }) {
       const params = new URLSearchParams();
       if (query.trim()) params.set('q', query.trim());
       if (classFilter) params.set('class_id', classFilter);
+      if (statusFilter !== 'all') params.set('status', statusFilter);
       const data = await apiRequest(`/api/admin/students?${params.toString()}`, { tokenType: 'admin' });
       const list = data.students || [];
       setStudents(list);
@@ -89,7 +111,96 @@ export function StudentsTab({ classes, onDataChanged }) {
 
   useEffect(() => {
     load();
-  }, [classFilter]);
+  }, [classFilter, statusFilter]);
+
+  function openBlockModalSingle(s) {
+    setBlockModal({
+      mode: 'single',
+      student: s,
+      reason: s.block_reason || 'Tidak diikutkan pada jadwal ujian ini',
+    });
+  }
+
+  function openBlockModalBulk() {
+    if (!selectedIds.length) return;
+    setBlockModal({
+      mode: 'bulk',
+      ids: [...selectedIds],
+      reason: 'Tidak diikutkan pada jadwal ujian ini',
+    });
+  }
+
+  async function handleConfirmBlock(e) {
+    e.preventDefault();
+    if (!blockModal) return;
+    setBulkBlocking(true);
+    setFeedback(null);
+    try {
+      const reason = String(blockModal.reason || '').trim() || 'Tidak diikutkan ujian oleh Admin/Panitia Ujian.';
+      if (blockModal.mode === 'single') {
+        const res = await apiRequest(`/api/admin/students/${blockModal.student.id}/toggle-block`, {
+          method: 'POST',
+          tokenType: 'admin',
+          body: { blocked: true, reason },
+        });
+        setFeedback({ type: 'ok', text: res.message || 'Siswa berhasil diblokir dari ujian.' });
+      } else {
+        const res = await apiRequest('/api/admin/students/bulk-block', {
+          method: 'POST',
+          tokenType: 'admin',
+          body: { ids: blockModal.ids, blocked: true, reason },
+        });
+        setSelectedIds([]);
+        setFeedback({ type: 'ok', text: res.message || `${res.updated} siswa berhasil diblokir dari ujian.` });
+      }
+      setBlockModal(null);
+      await load();
+      onDataChanged?.();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err.message });
+    } finally {
+      setBulkBlocking(false);
+    }
+  }
+
+  async function handleUnblockSingle(s) {
+    if (!window.confirm(`Buka blokir ujian untuk "${s.full_name}" (${s.nisn}) agar bisa ikut ujian kembali?`)) return;
+    setFeedback(null);
+    try {
+      const res = await apiRequest(`/api/admin/students/${s.id}/toggle-block`, {
+        method: 'POST',
+        tokenType: 'admin',
+        body: { blocked: false },
+      });
+      setFeedback({ type: 'ok', text: res.message || 'Blokir siswa berhasil dibuka.' });
+      await load();
+      onDataChanged?.();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err.message });
+    }
+  }
+
+  async function handleBulkUnblockStudents() {
+    if (!selectedIds.length) return;
+    if (!window.confirm(`Buka blokir ujian untuk ${selectedIds.length} siswa terpilih agar dapat mengikuti ujian?`)) return;
+    setBulkBlocking(true);
+    setFeedback(null);
+    try {
+      const res = await apiRequest('/api/admin/students/bulk-block', {
+        method: 'POST',
+        tokenType: 'admin',
+        body: { ids: selectedIds, blocked: false },
+      });
+      setSelectedIds([]);
+      setFeedback({ type: 'ok', text: res.message || `Blokir dibuka untuk ${res.updated} siswa.` });
+      await load();
+      onDataChanged?.();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err.message });
+    } finally {
+      setBulkBlocking(false);
+    }
+  }
 
   function openCreate() {
     setEditing(null);
@@ -100,6 +211,8 @@ export function StudentsTab({ classes, onDataChanged }) {
       gender: 'L',
       photo_url: '',
       is_active: true,
+      is_blocked_exam: false,
+      block_reason: '',
     });
     setModalOpen(true);
   }
@@ -113,6 +226,8 @@ export function StudentsTab({ classes, onDataChanged }) {
       gender: s.gender || 'L',
       photo_url: s.photo_url || '',
       is_active: Boolean(s.is_active),
+      is_blocked_exam: Boolean(s.is_blocked_exam),
+      block_reason: s.block_reason || '',
     });
     setModalOpen(true);
   }
@@ -327,13 +442,25 @@ export function StudentsTab({ classes, onDataChanged }) {
             </option>
           ))}
         </select>
+
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-700 text-xs sm:text-sm text-white focus:outline-none focus:border-cyan-400"
+        >
+          <option value="all">Semua Status</option>
+          <option value="active">Aktif (Boleh Ujian)</option>
+          <option value="blocked">Diblokir / Tidak Ikut Ujian</option>
+          <option value="locked_violation">Terkunci Pelanggaran</option>
+          <option value="inactive">Nonaktif</option>
+        </select>
       </div>
 
       {/* Bulk Selection Action Bar */}
       {selectedIds.length > 0 && (
-        <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/40 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs sm:text-sm text-rose-100 font-semibold">
-            <span className="px-2.5 py-0.5 rounded-full bg-rose-500/30 border border-rose-400/50 font-mono-timer font-bold">
+        <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs sm:text-sm text-amber-100 font-semibold">
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-500/30 border border-amber-400/50 font-mono-timer font-bold">
               {selectedIds.length}
             </span>
             <span>siswa dipilih dari {students.length} data tampil</span>
@@ -357,6 +484,26 @@ export function StudentsTab({ classes, onDataChanged }) {
             </button>
             <button
               type="button"
+              disabled={bulkBlocking}
+              onClick={openBlockModalBulk}
+              className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-60"
+              title="Blokir / kunci semua siswa terpilih agar tidak dapat mengikuti ujian"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>Blokir Terpilih ({selectedIds.length})</span>
+            </button>
+            <button
+              type="button"
+              disabled={bulkBlocking}
+              onClick={handleBulkUnblockStudents}
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-60"
+              title="Buka blokir ujian untuk semua siswa terpilih"
+            >
+              <Unlock className="w-3.5 h-3.5" />
+              <span>Buka Blokir ({selectedIds.length})</span>
+            </button>
+            <button
+              type="button"
               disabled={bulkDeleting}
               onClick={handleBulkDeleteStudents}
               className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg cursor-pointer disabled:opacity-60"
@@ -373,7 +520,8 @@ export function StudentsTab({ classes, onDataChanged }) {
         <div className="px-4 py-2.5 bg-slate-900/60 border-b border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
           <span>
             Menampilkan <strong className="text-white">{students.length}</strong> siswa — centang kotak di sebelah kiri
-            untuk menghapus banyak sekaligus.
+            untuk <strong className="text-purple-300">blokir/buka blokir</strong> atau{' '}
+            <strong className="text-rose-300">hapus banyak</strong> sekaligus.
           </span>
           {students.length > 0 && (
             <button
@@ -445,26 +593,64 @@ export function StudentsTab({ classes, onDataChanged }) {
                       </td>
                       <td className="px-4 py-3 text-slate-300">{s.gender}</td>
                       <td className="px-4 py-3">
-                        {s.is_locked_violation ? (
-                          <span
-                            title={s.lock_reason || 'Terkunci akibat pelanggaran maksimal'}
-                            className="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-rose-500/20 text-rose-300 border-rose-500/50"
-                          >
-                            TERKUNCI (PELANGGARAN)
-                          </span>
-                        ) : (
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                              s.is_active
-                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                : 'bg-slate-600/20 text-slate-400 border-slate-600/40'
-                            }`}
-                          >
-                            {s.is_active ? 'Aktif' : 'Nonaktif'}
-                          </span>
-                        )}
+                        <div className="space-y-1">
+                          {s.is_blocked_exam ? (
+                            <>
+                              <span
+                                title={s.block_reason || 'Diblokir dari ujian oleh Admin'}
+                                className="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-purple-500/20 text-purple-200 border-purple-500/50 inline-flex items-center gap-1"
+                              >
+                                <Ban className="w-3 h-3" />
+                                <span>DIBLOKIR UJIAN</span>
+                              </span>
+                              {s.block_reason && (
+                                <p className="text-[10px] text-purple-300/90 max-w-[200px] truncate" title={s.block_reason}>
+                                  {s.block_reason}
+                                </p>
+                              )}
+                            </>
+                          ) : s.is_locked_violation ? (
+                            <span
+                              title={s.lock_reason || 'Terkunci akibat pelanggaran maksimal'}
+                              className="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-rose-500/20 text-rose-300 border-rose-500/50"
+                            >
+                              TERKUNCI (PELANGGARAN)
+                            </span>
+                          ) : (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                                s.is_active
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-slate-600/20 text-slate-400 border-slate-600/40'
+                              }`}
+                            >
+                              {s.is_active ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        {s.is_blocked_exam ? (
+                          <button
+                            type="button"
+                            onClick={() => handleUnblockSingle(s)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/45 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            title="Buka blokir agar siswa bisa ikut ujian lagi"
+                          >
+                            <Unlock className="w-3 h-3" />
+                            <span>Buka Blokir</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => openBlockModalSingle(s)}
+                            className="px-2.5 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/45 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            title="Blokir / kunci siswa agar tidak diikutkan ujian"
+                          >
+                            <Lock className="w-3 h-3" />
+                            <span>Blokir</span>
+                          </button>
+                        )}
                         {s.is_locked_violation && (
                           <button
                             type="button"
@@ -576,6 +762,29 @@ export function StudentsTab({ classes, onDataChanged }) {
               />
               <span>Akun siswa aktif (diizinkan login ujian)</span>
             </label>
+            <div className="p-3 rounded-xl bg-purple-500/10 border border-purple-500/30 space-y-2.5">
+              <label className="flex items-center gap-2 text-xs font-bold text-purple-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.is_blocked_exam}
+                  onChange={(e) => setForm({ ...form, is_blocked_exam: e.target.checked })}
+                  className="accent-purple-500"
+                />
+                <span>Blokir / Kunci Siswa dari Ujian (Tidak Diikutkan Ujian)</span>
+              </label>
+              {form.is_blocked_exam && (
+                <div>
+                  <label className="block text-[11px] text-purple-200/80 mb-1">Alasan Blokir (ditampilkan ke siswa saat login)</label>
+                  <input
+                    type="text"
+                    value={form.block_reason}
+                    onChange={(e) => setForm({ ...form, block_reason: e.target.value })}
+                    placeholder="Contoh: Belum menyelesaikan administrasi / Tidak diikutkan ujian ini"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-purple-500/40 text-white text-xs"
+                  />
+                </div>
+              )}
+            </div>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -589,6 +798,86 @@ export function StudentsTab({ classes, onDataChanged }) {
                 className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold cursor-pointer"
               >
                 Simpan
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Block / Lock Student from Exam Modal */}
+      {blockModal && (
+        <Modal
+          title={
+            blockModal.mode === 'single'
+              ? 'Blokir / Kunci Siswa dari Ujian'
+              : `Blokir Massal (${blockModal.ids.length} Siswa)`
+          }
+          onClose={() => setBlockModal(null)}
+        >
+          <form onSubmit={handleConfirmBlock} className="space-y-4">
+            <div className="p-3 rounded-xl bg-purple-500/15 border border-purple-500/40 text-xs text-purple-100 leading-relaxed">
+              {blockModal.mode === 'single' ? (
+                <>
+                  Siswa <strong className="text-white">{blockModal.student.full_name}</strong> (
+                  <span className="font-mono-timer">{blockModal.student.nisn}</span>) akan dikunci sehingga{' '}
+                  <strong>tidak dapat login maupun mengikuti ujian</strong> sampai Anda menekan tombol{' '}
+                  <strong>Buka Blokir</strong>. Jika siswa sedang berada di ruang ujian, sesinya akan otomatis dihentikan.
+                </>
+              ) : (
+                <>
+                  Sebanyak <strong className="text-white">{blockModal.ids.length} siswa terpilih</strong> akan diblokir /
+                  dikunci sekaligus agar <strong>tidak dapat login maupun mengikuti ujian</strong> sampai blokir dibuka.
+                </>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                Alasan Blokir (akan tampil di layar login siswa)
+              </label>
+              <input
+                type="text"
+                required
+                value={blockModal.reason}
+                onChange={(e) => setBlockModal({ ...blockModal, reason: e.target.value })}
+                placeholder="Tuliskan alasan pemblokiran..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-white text-sm"
+              />
+              <div className="flex flex-wrap gap-1.5 mt-2">
+                {BLOCK_REASON_PRESETS.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setBlockModal({ ...blockModal, reason: preset })}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-purple-600/30 text-slate-300 hover:text-purple-200 border border-slate-700 text-[11px] cursor-pointer"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setBlockModal(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={bulkBlocking}
+                className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>
+                  {bulkBlocking
+                    ? 'Memproses...'
+                    : blockModal.mode === 'single'
+                    ? 'Blokir & Kunci Siswa'
+                    : `Blokir ${blockModal.ids.length} Siswa`}
+                </span>
               </button>
             </div>
           </form>
