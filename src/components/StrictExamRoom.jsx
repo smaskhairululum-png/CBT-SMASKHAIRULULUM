@@ -45,6 +45,7 @@ import {
 } from '../lib/fullscreen';
 import {
   createMultiTabGuard,
+  createNotificationBubbleGuard,
   createScreenWakeLock,
   detectDockedDevTools,
   detectSplitScreenState,
@@ -58,6 +59,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
   const [kbLocked, setKbLocked] = useState(false);
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [splitScreenAlert, setSplitScreenAlert] = useState(null);
+  const [overlayShield, setOverlayShield] = useState(null);
   const [privacyBlur, setPrivacyBlur] = useState(false);
   const [warningModal, setWarningModal] = useState(null);
   const [resetRedirect, setResetRedirect] = useState(null);
@@ -90,6 +92,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     verification_mode: 'direct_app',
     enable_fullscreen_lock: true,
     enable_anti_split_screen: true,
+    enable_anti_notification_bubble: true,
     enable_anti_screenshot: true,
     enable_anti_copy_paste: true,
     enable_anti_devtools: true,
@@ -355,6 +358,24 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     });
   }, [isOngoing, secCfg.enable_anti_multi_tab, session?.id, reportViolation]);
 
+  // 6a. Anti Notifikasi, Bubble Chat & Layar Mengambang (Floating Overlay / PiP Guard)
+  useEffect(() => {
+    if (!isOngoing || secCfg.enable_anti_notification_bubble === false) {
+      setOverlayShield(null);
+      return;
+    }
+    return createNotificationBubbleGuard({
+      iframeRef,
+      onOverlayDetected: ({ type, reason }) => {
+        setOverlayShield({ type, reason });
+        reportViolation(type, reason);
+      },
+      onOverlayCleared: () => {
+        reportReturnFromViolation();
+      },
+    });
+  }, [isOngoing, secCfg.enable_anti_notification_bubble, reportViolation, reportReturnFromViolation]);
+
   // 6b. Strict Fullscreen Lock: Keyboard Lock API (Esc/F11), History Back-Button Trap & BeforeUnload Close Guard
   //     Locks Escape/F11/Back/Close while exam is ongoing until Google Form submission is completed!
   useEffect(() => {
@@ -468,6 +489,8 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     };
 
     const handleBlur = () => {
+      // When Anti Notifikasi/Bubble Chat guard is active, it handles blur with the richer overlay shield
+      if (secCfg.enable_anti_notification_bubble !== false) return;
       // Allow focus inside the embedded Google Forms iframe without false positives
       setTimeout(() => {
         if (document.hidden) return;
@@ -611,6 +634,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     isOngoing,
     secCfg.enable_fullscreen_lock,
     secCfg.enable_anti_split_screen,
+    secCfg.enable_anti_notification_bubble,
     secCfg.enable_anti_screenshot,
     secCfg.enable_anti_copy_paste,
     secCfg.enable_anti_devtools,
@@ -1148,7 +1172,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
             <div>
               <span className="text-slate-500 block">Proteksi Aktif</span>
               <span className="text-emerald-300 font-semibold">
-                Fullscreen, Anti Split-Screen, Anti-Tab, Watermark
+                Fullscreen, Anti Split-Screen, Anti Notifikasi/Bubble Chat, Anti-Tab, Watermark
               </span>
             </div>
           </div>
@@ -1169,7 +1193,11 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
           }
           title={exam?.title || 'Formulir Ujian Google Forms'}
           className={`w-full h-full border-0 transition duration-200 ${
-            needFsLock ? 'invisible pointer-events-none' : privacyBlur || splitScreenAlert ? 'blur-xl scale-95 pointer-events-none' : ''
+            needFsLock
+              ? 'invisible pointer-events-none'
+              : privacyBlur || splitScreenAlert || overlayShield
+              ? 'blur-xl scale-95 pointer-events-none'
+              : ''
           }`}
           allow="fullscreen"
           sandbox="allow-forms allow-scripts allow-same-origin allow-popups"
@@ -1202,6 +1230,41 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
             <p className="text-xs text-slate-300 max-w-md mt-1">
               Percobaan tangkapan layar atau cetak terdeteksi dan telah dicatat ke server.
             </p>
+          </div>
+        )}
+
+        {/* Anti Notifikasi, Bubble Chat & Layar Mengambang Shield */}
+        {overlayShield && !needFsLock && !splitScreenAlert && (
+          <div className="absolute inset-0 z-30 bg-slate-950/95 backdrop-blur-xl flex flex-col items-center justify-center p-6 text-center text-white">
+            <div className="max-w-md w-full glass-panel rounded-2xl p-6 border border-rose-500/50 space-y-4">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center">
+                <ShieldAlert className="w-8 h-8 text-rose-400" />
+              </div>
+              <div>
+                <h3 className="text-lg font-extrabold text-white">
+                  Notifikasi / Bubble Chat / Layar Mengambang Terdeteksi!
+                </h3>
+                <p className="text-xs text-rose-200/90 mt-2 leading-relaxed">{overlayShield.reason}</p>
+              </div>
+              <p className="text-[11px] text-slate-300 bg-slate-900/90 border border-slate-800 rounded-xl p-3 leading-relaxed">
+                Soal disembunyikan demi menjaga integritas ujian. Harap tutup bubble chat (WhatsApp/Telegram/Messenger),
+                jendela mengambang (PiP), dan aktifkan <strong>Mode Jangan Ganggu (Do Not Disturb)</strong>, lalu klik
+                tombol di bawah untuk melanjutkan.
+              </p>
+              <button
+                type="button"
+                onClick={async () => {
+                  setOverlayShield(null);
+                  if (exam?.require_fullscreen && !isCurrentlyFullscreen() && !needsMobileStrictFallback()) {
+                    await enterFullscreen();
+                  }
+                  reportReturnFromViolation();
+                }}
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white text-xs sm:text-sm font-extrabold cursor-pointer"
+              >
+                Tutup Bubble / Overlay &amp; Lanjutkan Ujian
+              </button>
+            </div>
           </div>
         )}
 

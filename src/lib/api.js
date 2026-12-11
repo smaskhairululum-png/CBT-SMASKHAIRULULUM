@@ -156,6 +156,8 @@ export const VIOLATION_TYPE_LABELS = {
   context_menu: 'Mencoba Membuka Menu Klik Kanan',
   shortcut_blocked: 'Menekan Pintasan Keyboard Terlarang',
   devtools_suspect: 'Mencoba Membuka Inspect / Developer Tools',
+  notification_bubble_overlay: 'Interaksi Notifikasi / Bubble Chat / Layar Mengambang',
+  pip_floating_detected: 'Layar Mengambang / Picture-in-Picture (PiP)',
 };
 
 export const VIOLATION_TYPE_DESCRIPTIONS = {
@@ -185,6 +187,10 @@ export const VIOLATION_TYPE_DESCRIPTIONS = {
     'Siswa menekan kombinasi tombol pintasan keyboard yang diblokir selama ujian berlangsung.',
   devtools_suspect:
     'Siswa mencoba membuka Developer Tools / Inspect Element (F12, Ctrl+Shift+I/J/C, atau Ctrl+U) untuk memeriksa halaman.',
+  notification_bubble_overlay:
+    'Terdeteksi interaksi dengan notifikasi pop-up, bubble chat (WhatsApp/Messenger/Telegram), laci notifikasi, atau layar mengambang di atas halaman ujian sehingga jendela ujian kehilangan fokus.',
+  pip_floating_detected:
+    'Terdeteksi jendela video atau aplikasi mengambang (Picture-in-Picture / Floating Pop-Up) aktif di atas layar ujian.',
 };
 
 export function getViolationExplanation(violationType, details = '') {

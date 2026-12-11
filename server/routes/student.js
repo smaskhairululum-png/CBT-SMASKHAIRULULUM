@@ -699,6 +699,8 @@ router.post('/exam/violation', authenticateSession, (req, res) => {
     'context_menu',
     'shortcut_blocked',
     'devtools_suspect',
+    'notification_bubble_overlay',
+    'pip_floating_detected',
   ];
   const type = allowedTypes.includes(violation_type) ? violation_type : 'window_blur';
 

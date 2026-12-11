@@ -264,6 +264,7 @@ export function initSchema() {
     verification_mode: 'direct_app',
     enable_fullscreen_lock: '1',
     enable_anti_split_screen: '1',
+    enable_anti_notification_bubble: '1',
     enable_anti_screenshot: '1',
     enable_anti_copy_paste: '1',
     enable_anti_devtools: '1',
@@ -313,6 +314,7 @@ export function getGlobalSecurityConfig() {
     verification_mode: s.verification_mode || 'direct_app',
     enable_fullscreen_lock: s.enable_fullscreen_lock !== '0',
     enable_anti_split_screen: s.enable_anti_split_screen !== '0',
+    enable_anti_notification_bubble: s.enable_anti_notification_bubble !== '0',
     enable_anti_screenshot: s.enable_anti_screenshot !== '0',
     enable_anti_copy_paste: s.enable_anti_copy_paste !== '0',
     enable_anti_devtools: s.enable_anti_devtools !== '0',
@@ -340,6 +342,10 @@ export function getEffectiveExamSecurityConfig(examRow) {
         parsed.enable_anti_split_screen !== undefined
           ? Boolean(parsed.enable_anti_split_screen)
           : base.enable_anti_split_screen,
+      enable_anti_notification_bubble:
+        parsed.enable_anti_notification_bubble !== undefined
+          ? Boolean(parsed.enable_anti_notification_bubble)
+          : base.enable_anti_notification_bubble,
       enable_anti_screenshot:
         parsed.enable_anti_screenshot !== undefined ? Boolean(parsed.enable_anti_screenshot) : base.enable_anti_screenshot,
       enable_anti_copy_paste:

@@ -219,6 +219,14 @@ async function runTests() {
   for (const s of fajarExistingSessions.filter((x) => x.nisn === '0081234505')) {
     await req(`/api/admin/sessions/${s.id}`, { method: 'DELETE', headers: adminHeaders });
   }
+  const fajarRowPre = (await req('/api/admin/students?q=0081234505', { headers: adminHeaders })).data.students?.[0];
+  if (fajarRowPre?.is_locked_violation) {
+    await req(`/api/admin/students/${fajarRowPre.id}/reset-lock`, { method: 'POST', headers: adminHeaders });
+  }
+  const leftoverModExams = (await req('/api/admin/exams', { headers: adminHeaders })).data.exams || [];
+  for (const ex of leftoverModExams.filter((x) => String(x.exam_code || '').startsWith('MOD-'))) {
+    await req(`/api/admin/exams/${ex.id}`, { method: 'DELETE', headers: adminHeaders });
+  }
   const prevAction = (await req('/api/admin/settings', { headers: adminHeaders })).data.settings.violation_limit_action;
   await req('/api/admin/settings', {
     method: 'PUT',
@@ -797,10 +805,97 @@ async function runTests() {
   assert.equal(restoreRes.data.counts.students, backupJson.tables.students.length);
   console.log('✓ 21. Storage persistence status & full JSON backup export/restore passed');
 
+  // 22. Exam 3-Mode Control (Terjadwal / Aktif / Nonaktif) + Anti Notifikasi & Bubble Chat Violation
+  const modeCode = `MOD-${Date.now().toString(36).toUpperCase()}`;
+  const modeCreate = await req('/api/admin/exams', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: {
+      exam_code: modeCode,
+      title: 'Ujian Uji Mode & Anti Bubble',
+      subject_id: 1,
+      teacher_id: 1,
+      exam_date: '2099-12-31',
+      start_time: '09:00',
+      end_time: '11:00',
+      duration_minutes: 60,
+      max_violations: 5,
+      google_form_url: '/demo-form?exam=' + modeCode,
+      exam_mode: 'scheduled',
+      security_config: { enable_anti_notification_bubble: true },
+      class_ids: [fajarLogin.data.student.class_id],
+    },
+  });
+  assert.equal(modeCreate.status, 201);
+  const modeExamId = modeCreate.data.id;
+
+  // Switch to 'active' -> immediately active regardless of 2099 schedule!
+  const toActive = await req(`/api/admin/exams/${modeExamId}/mode`, {
+    method: 'PATCH',
+    headers: adminHeaders,
+    body: { mode: 'active' },
+  });
+  assert.equal(toActive.status, 200);
+  assert.equal(toActive.data.exam_mode, 'active');
+  assert.equal(toActive.data.is_active, true);
+  assert.equal(toActive.data.auto_start_schedule, false);
+
+  // Start exam & log notification_bubble_overlay + pip_floating_detected violations
+  const modeStart = await req('/api/student/exam/start', {
+    method: 'POST',
+    body: {
+      student_id: fajarLogin.data.student.id,
+      nisn: '0081234505',
+      exam_id: modeExamId,
+      rules_accepted: true,
+      fullscreen_active: true,
+      device_fingerprint: 'test-mode-bubble',
+    },
+  });
+  assert.ok([200, 201].includes(modeStart.status));
+  assert.equal(modeStart.data.session.security_config.enable_anti_notification_bubble, true);
+
+  const vBubble = await req('/api/student/exam/violation', {
+    method: 'POST',
+    headers: { 'X-Session-Token': modeStart.data.session_token },
+    body: { violation_type: 'notification_bubble_overlay', details: 'Uji bubble chat WhatsApp' },
+  });
+  assert.equal(vBubble.status, 200);
+  const vPip = await req('/api/student/exam/violation', {
+    method: 'POST',
+    headers: { 'X-Session-Token': modeStart.data.session_token },
+    body: { violation_type: 'pip_floating_detected', details: 'Uji jendela Picture-in-Picture' },
+  });
+  assert.equal(vPip.status, 200);
+
+  // Switch to 'inactive' -> completely closed
+  const toInactive = await req(`/api/admin/exams/${modeExamId}/mode`, {
+    method: 'PATCH',
+    headers: adminHeaders,
+    body: { mode: 'inactive' },
+  });
+  assert.equal(toInactive.status, 200);
+  assert.equal(toInactive.data.exam_mode, 'inactive');
+  assert.equal(toInactive.data.is_active, false);
+
+  // Switch back to 'scheduled' -> auto_start_schedule = true, upcoming (is_active = false)
+  const toScheduled = await req(`/api/admin/exams/${modeExamId}/mode`, {
+    method: 'PATCH',
+    headers: adminHeaders,
+    body: { mode: 'scheduled' },
+  });
+  assert.equal(toScheduled.status, 200);
+  assert.equal(toScheduled.data.exam_mode, 'scheduled');
+  assert.equal(toScheduled.data.auto_start_schedule, true);
+  assert.equal(toScheduled.data.is_active, false);
+
+  await req(`/api/admin/exams/${modeExamId}`, { method: 'DELETE', headers: adminHeaders });
+  console.log('✓ 22. Exam 3-mode (scheduled/active/inactive) + anti notification/bubble/PiP violation passed');
+
   // Clean up test session (if still exists)
   await req(`/api/admin/sessions/${sessionId}`, { method: 'DELETE', headers: adminHeaders });
 
-  console.log('\nALL 21 BACKUP/RESTORE, STUDENT-LOCK, BULK-RESET, PER-EXAM SECURITY & CBT API TESTS PASSED!');
+  console.log('\nALL 22 EXAM-MODE, ANTI-BUBBLE, BACKUP/RESTORE, STUDENT-LOCK & CBT API TESTS PASSED!');
 }
 
 runTests().catch((err) => {

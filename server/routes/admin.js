@@ -1014,6 +1014,7 @@ router.post('/exams', requireAdmin, (req, res) => {
     end_time,
     duration_minutes,
     google_form_url,
+    exam_mode,
     is_active,
     auto_start_schedule,
     max_violations,
@@ -1037,15 +1038,25 @@ router.post('/exams', requireAdmin, (req, res) => {
     .trim()
     .toUpperCase();
 
-  const autoSched = auto_start_schedule === false ? 0 : 1;
+  let autoSched = auto_start_schedule === false ? 0 : 1;
+  let manualActive = is_active === false ? 0 : 1;
+  if (exam_mode === 'scheduled') {
+    autoSched = 1;
+  } else if (exam_mode === 'active') {
+    autoSched = 0;
+    manualActive = 1;
+  } else if (exam_mode === 'inactive') {
+    autoSched = 0;
+    manualActive = 0;
+  }
   const initialSched = evaluateExamSchedule({
     exam_date: String(exam_date).trim(),
     start_time: String(start_time).trim(),
     end_time: String(end_time).trim(),
     auto_start_schedule: autoSched,
-    is_active: is_active === false ? 0 : 1,
+    is_active: manualActive,
   });
-  const effectiveActive = autoSched ? (initialSched.schedule_status === 'live' ? 1 : 0) : is_active === false ? 0 : 1;
+  const effectiveActive = autoSched ? (initialSched.schedule_status === 'live' ? 1 : 0) : manualActive;
   const securityJson =
     security_config && typeof security_config === 'object'
       ? JSON.stringify(getEffectiveExamSecurityConfig({ security_config }))
@@ -1106,6 +1117,7 @@ router.put('/exams/:id', requireAdmin, (req, res) => {
     end_time,
     duration_minutes,
     google_form_url,
+    exam_mode,
     is_active,
     auto_start_schedule,
     max_violations,
@@ -1121,15 +1133,25 @@ router.put('/exams/:id', requireAdmin, (req, res) => {
     return res.status(400).json({ error: normalizedUrl.error });
   }
 
-  const autoSched = auto_start_schedule ? 1 : 0;
+  let autoSched = auto_start_schedule ? 1 : 0;
+  let manualActive = is_active ? 1 : 0;
+  if (exam_mode === 'scheduled') {
+    autoSched = 1;
+  } else if (exam_mode === 'active') {
+    autoSched = 0;
+    manualActive = 1;
+  } else if (exam_mode === 'inactive') {
+    autoSched = 0;
+    manualActive = 0;
+  }
   const schedState = evaluateExamSchedule({
     exam_date: String(exam_date).trim(),
     start_time: String(start_time).trim(),
     end_time: String(end_time).trim(),
     auto_start_schedule: autoSched,
-    is_active: is_active ? 1 : 0,
+    is_active: manualActive,
   });
-  const effectiveActive = autoSched ? (schedState.schedule_status === 'live' ? 1 : 0) : is_active ? 1 : 0;
+  const effectiveActive = autoSched ? (schedState.schedule_status === 'live' ? 1 : 0) : manualActive;
   const securityJson =
     security_config && typeof security_config === 'object'
       ? JSON.stringify(getEffectiveExamSecurityConfig({ security_config }))
@@ -1181,12 +1203,54 @@ router.put('/exams/:id', requireAdmin, (req, res) => {
   }
 });
 
+router.patch('/exams/:id/mode', requireAdmin, (req, res) => {
+  const mode = String(req.body?.mode || '').trim().toLowerCase();
+  if (!['scheduled', 'active', 'inactive'].includes(mode)) {
+    return res.status(400).json({ error: 'Mode ujian tidak valid. Pilih: scheduled, active, atau inactive.' });
+  }
+  const exam = db.prepare('SELECT * FROM exams WHERE id = ?').get(Number(req.params.id));
+  if (!exam) return res.status(404).json({ error: 'Ujian tidak ditemukan.' });
+
+  const autoSched = mode === 'scheduled' ? 1 : 0;
+  const schedState = evaluateExamSchedule({
+    ...exam,
+    auto_start_schedule: autoSched,
+    is_active: mode === 'active' ? 1 : 0,
+  });
+  const effectiveActive =
+    mode === 'scheduled' ? (schedState.schedule_status === 'live' ? 1 : 0) : mode === 'active' ? 1 : 0;
+
+  db.prepare(`
+    UPDATE exams SET is_active = ?, auto_start_schedule = ?, updated_at = datetime('now') WHERE id = ?
+  `).run(effectiveActive, autoSched, exam.id);
+
+  const updated = db.prepare('SELECT * FROM exams WHERE id = ?').get(exam.id);
+  const evaluated = evaluateExamSchedule(updated);
+  broadcastAdmin('exam_mode_updated', { exam_id: exam.id, exam_mode: mode, is_active: Boolean(effectiveActive) });
+  logActivity('admin', req.admin.id, 'exam_mode_changed', { exam_id: exam.id, exam_code: exam.exam_code, mode }, getClientIp(req));
+
+  const modeLabels = {
+    scheduled: 'Terjadwal Otomatis',
+    active: 'Aktif Sekarang',
+    inactive: 'Nonaktif',
+  };
+  res.json({
+    ok: true,
+    id: exam.id,
+    exam_mode: mode,
+    is_active: Boolean(effectiveActive),
+    auto_start_schedule: Boolean(autoSched),
+    ...evaluated,
+    message: `Status ujian ${exam.exam_code} diubah menjadi "${modeLabels[mode]}".`,
+  });
+});
+
 router.patch('/exams/:id/toggle', requireAdmin, (req, res) => {
   const exam = db.prepare('SELECT id, is_active FROM exams WHERE id = ?').get(Number(req.params.id));
   if (!exam) return res.status(404).json({ error: 'Ujian tidak ditemukan.' });
   const next = exam.is_active ? 0 : 1;
-  db.prepare(`UPDATE exams SET is_active = ?, updated_at = datetime('now') WHERE id = ?`).run(next, exam.id);
-  res.json({ id: exam.id, is_active: Boolean(next) });
+  db.prepare(`UPDATE exams SET is_active = ?, auto_start_schedule = 0, updated_at = datetime('now') WHERE id = ?`).run(next, exam.id);
+  res.json({ id: exam.id, is_active: Boolean(next), exam_mode: next ? 'active' : 'inactive' });
 });
 
 router.delete('/exams/:id', requireAdmin, (req, res) => {
@@ -1848,6 +1912,7 @@ router.put('/settings', requireAdmin, (req, res) => {
     'verification_mode',
     'enable_fullscreen_lock',
     'enable_anti_split_screen',
+    'enable_anti_notification_bubble',
     'enable_anti_screenshot',
     'enable_anti_copy_paste',
     'enable_anti_devtools',

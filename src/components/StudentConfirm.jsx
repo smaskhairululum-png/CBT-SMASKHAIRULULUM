@@ -415,6 +415,8 @@ export default function StudentConfirm({ config, student, exams, rules, onStartS
                           ? 'Kunci Layar Penuh (Blokir Esc/F11 & Back)'
                           : 'Wajib Layar Penuh'),
                       selectedExam.security_config?.enable_anti_split_screen !== false && 'Anti Split-Screen',
+                      selectedExam.security_config?.enable_anti_notification_bubble !== false &&
+                        'Anti Notifikasi, Bubble Chat & Layar Mengambang',
                       'Anti Pindah Tab & Aplikasi',
                       selectedExam.security_config?.enable_anti_multi_tab !== false && 'Anti Multi-Tab',
                       selectedExam.security_config?.enable_anti_screenshot !== false && 'Anti Screenshot & Print',

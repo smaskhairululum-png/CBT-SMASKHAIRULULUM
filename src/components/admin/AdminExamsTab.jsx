@@ -21,6 +21,7 @@ const DEFAULT_EXAM_SECURITY = {
   violation_limit_action: 'lock_and_logout',
   enable_fullscreen_lock: true,
   enable_anti_split_screen: true,
+  enable_anti_notification_bubble: true,
   enable_anti_screenshot: true,
   enable_anti_copy_paste: true,
   enable_anti_multi_tab: true,
@@ -32,12 +33,34 @@ const DEFAULT_EXAM_SECURITY = {
 const SECURITY_TOGGLE_ITEMS = [
   { key: 'enable_fullscreen_lock', short: 'Kunci Fullscreen (Esc/F11)', label: 'Kunci Layar Penuh Ketat (Blokir Esc/F11, Back & Tutup Tab)' },
   { key: 'enable_anti_split_screen', short: 'Anti Split-Screen', label: 'Anti Split-Screen & Floating Window' },
+  { key: 'enable_anti_notification_bubble', short: 'Anti Notifikasi & Bubble Chat', label: 'Anti Notifikasi, Bubble Chat & Layar Mengambang (PiP/Overlay)' },
   { key: 'enable_anti_screenshot', short: 'Anti Screenshot/Print', label: 'Anti Screenshot, Print & Save Page' },
   { key: 'enable_anti_copy_paste', short: 'Anti Copy-Paste', label: 'Anti Copy, Cut, Paste & Drag' },
   { key: 'enable_anti_multi_tab', short: 'Anti Multi-Tab', label: 'Anti Multi-Tab Browser' },
   { key: 'enable_anti_devtools', short: 'Anti DevTools', label: 'Anti Inspect / Developer Tools' },
   { key: 'enable_watermark', short: 'Watermark', label: 'Watermark Identitas Dinamis' },
   { key: 'enable_sound_alerts', short: 'Alarm Suara', label: 'Notifikasi Suara & Alarm Pelanggaran' },
+];
+
+const EXAM_MODE_OPTIONS = [
+  {
+    id: 'scheduled',
+    label: 'Terjadwal',
+    title: 'Terjadwal Otomatis',
+    desc: 'Aktif otomatis tepat saat jam mulai jadwal (WIB) tiba dan nonaktif otomatis saat jam selesai.',
+  },
+  {
+    id: 'active',
+    label: 'Aktif',
+    title: 'Aktif Sekarang',
+    desc: 'Ujian langsung terbuka dan dapat dikerjakan siswa sekarang tanpa menunggu jam mulai.',
+  },
+  {
+    id: 'inactive',
+    label: 'Nonaktif',
+    title: 'Nonaktif (Ditutup)',
+    desc: 'Ujian ditutup sementara dan tidak muncul pada halaman siswa.',
+  },
 ];
 
 const VIOLATION_ACTION_LABELS = {
@@ -63,6 +86,7 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
     end_time: '12:00',
     duration_minutes: 90,
     google_form_url: '',
+    exam_mode: 'scheduled',
     is_active: true,
     auto_start_schedule: true,
     max_violations: 3,
@@ -100,6 +124,7 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
       end_time: ex.end_time,
       duration_minutes: ex.duration_minutes,
       google_form_url: ex.google_form_url,
+      exam_mode: ex.exam_mode || (ex.auto_start_schedule ? 'scheduled' : ex.is_active ? 'active' : 'inactive'),
       is_active: Boolean(ex.is_active),
       auto_start_schedule: Boolean(ex.auto_start_schedule),
       max_violations: ex.max_violations,
@@ -131,6 +156,7 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
           ...prev.security_config,
           enable_fullscreen_lock: true,
           enable_anti_split_screen: true,
+          enable_anti_notification_bubble: true,
           enable_anti_screenshot: true,
           enable_anti_copy_paste: true,
           enable_anti_multi_tab: true,
@@ -148,6 +174,7 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
           ...prev.security_config,
           enable_fullscreen_lock: true,
           enable_anti_split_screen: true,
+          enable_anti_notification_bubble: true,
           enable_anti_screenshot: false,
           enable_anti_copy_paste: false,
           enable_anti_multi_tab: true,
@@ -180,6 +207,9 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
     try {
       const payload = {
         ...form,
+        exam_mode: form.exam_mode || 'scheduled',
+        auto_start_schedule: form.exam_mode === 'scheduled',
+        is_active: form.exam_mode === 'active',
         subject_id: Number(form.subject_id),
         teacher_id: Number(form.teacher_id),
         duration_minutes: Number(form.duration_minutes),
@@ -193,6 +223,21 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
         setFeedback({ type: 'ok', text: 'Ujian baru berhasil dibuat dan URL embed Google Forms divalidasi.' });
       }
       setModalOpen(false);
+      onRefresh();
+    } catch (err) {
+      setFeedback({ type: 'err', text: err.message });
+    }
+  }
+
+  async function handleChangeMode(ex, mode) {
+    setFeedback(null);
+    try {
+      const res = await apiRequest(`/api/admin/exams/${ex.id}/mode`, {
+        method: 'PATCH',
+        tokenType: 'admin',
+        body: { mode },
+      });
+      setFeedback({ type: 'ok', text: res.message || 'Status ujian berhasil diubah.' });
       onRefresh();
     } catch (err) {
       setFeedback({ type: 'err', text: err.message });
@@ -296,19 +341,8 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
                 <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
-                    onClick={() => handleToggle(ex)}
-                    title={ex.is_active ? 'Nonaktifkan ujian' : 'Aktifkan ujian'}
-                    className={`p-1.5 rounded-lg border cursor-pointer ${
-                      ex.is_active
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
-                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
-                    }`}
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => openEdit(ex)}
+                    title="Edit ujian"
                     className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
@@ -316,10 +350,41 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
                   <button
                     type="button"
                     onClick={() => handleDelete(ex)}
+                    title="Hapus ujian"
                     className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/60 text-rose-400 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
+                </div>
+              </div>
+
+              {/* 1-Click Mode Switcher: Terjadwal | Aktif | Nonaktif */}
+              <div className="p-2 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-400 pl-1">Mode Mulai Ujian:</span>
+                <div className="inline-flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800">
+                  {EXAM_MODE_OPTIONS.map((opt) => {
+                    const currentMode =
+                      ex.exam_mode || (ex.auto_start_schedule ? 'scheduled' : ex.is_active ? 'active' : 'inactive');
+                    const selected = currentMode === opt.id;
+                    const activeCls =
+                      opt.id === 'scheduled'
+                        ? 'bg-cyan-500/25 text-cyan-200 border-cyan-400/60'
+                        : opt.id === 'active'
+                        ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60'
+                        : 'bg-rose-500/25 text-rose-200 border-rose-400/60';
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => !selected && handleChangeMode(ex, opt.id)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold border transition cursor-pointer ${
+                          selected ? activeCls : 'border-transparent text-slate-400 hover:text-white hover:bg-slate-800'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -570,21 +635,45 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
               </div>
             </div>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-100 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={form.auto_start_schedule}
-                onChange={(e) => setForm({ ...form, auto_start_schedule: e.target.checked })}
-                className="mt-0.5 accent-cyan-500 w-4 h-4"
-              />
-              <div>
-                <p className="font-bold text-cyan-300">Mulai Otomatis Sesuai Jadwal (Auto-Start)</p>
-                <p className="text-[11px] text-slate-300 mt-0.5">
-                  Ujian akan aktif dan terbuka otomatis tepat saat waktu mulai jadwal tiba (WIB), dan nonaktif otomatis
-                  setelah waktu selesai. Siswa akan melihat hitung mundur sampai jam mulai tiba.
-                </p>
+            {/* 3-Mode Exam Start Selector: Terjadwal | Aktif | Nonaktif */}
+            <div className="space-y-2">
+              <label className="block text-xs font-bold text-slate-200">
+                Pengaturan Status &amp; Cara Memulai Ujian *
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {EXAM_MODE_OPTIONS.map((opt) => {
+                  const selected = (form.exam_mode || 'scheduled') === opt.id;
+                  const ringCls =
+                    opt.id === 'scheduled'
+                      ? 'bg-cyan-500/15 border-cyan-400 text-cyan-100'
+                      : opt.id === 'active'
+                      ? 'bg-emerald-500/15 border-emerald-400 text-emerald-100'
+                      : 'bg-rose-500/15 border-rose-400 text-rose-100';
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          exam_mode: opt.id,
+                          auto_start_schedule: opt.id === 'scheduled',
+                          is_active: opt.id === 'active',
+                        }))
+                      }
+                      className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                        selected
+                          ? ringCls
+                          : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                      }`}
+                    >
+                      <p className="text-xs font-extrabold">{opt.title}</p>
+                      <p className="text-[11px] opacity-85 mt-1 leading-snug">{opt.desc}</p>
+                    </button>
+                  );
+                })}
               </div>
-            </label>
+            </div>
 
             {/* Per-Exam Granular Security Settings Panel */}
             <div className="p-4 rounded-2xl bg-slate-900/80 border border-emerald-500/30 space-y-3">
@@ -685,20 +774,6 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
                 </div>
               </div>
 
-              <label
-                className={`flex items-center gap-2 text-xs pt-1 ${
-                  form.auto_start_schedule ? 'text-slate-500 cursor-not-allowed' : 'text-slate-300 cursor-pointer'
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  disabled={form.auto_start_schedule}
-                  checked={form.is_active}
-                  onChange={(e) => setForm({ ...form, is_active: e.target.checked })}
-                  className="accent-cyan-500"
-                />
-                <span>{form.auto_start_schedule ? 'Status Aktif Diatur Otomatis oleh Jadwal' : 'Status Ujian Aktif'}</span>
-              </label>
             </div>
 
             <div>

@@ -308,3 +308,124 @@ export function createScreenWakeLock() {
     } catch {}
   };
 }
+
+// ==================== 7. ANTI NOTIFIKASI, BUBBLE CHAT & LAYAR MENGAMBANG ====================
+
+/**
+ * Multi-layer detector for floating chat bubbles (WhatsApp/Messenger/Telegram),
+ * notification shade pull-down / heads-up notification taps, Picture-in-Picture (PiP),
+ * and floating overlay mini-windows while the student is inside an active exam.
+ */
+export function createNotificationBubbleGuard({ iframeRef, onOverlayDetected, onOverlayCleared }) {
+  let stopped = false;
+  let overlayActive = false;
+  let lastTriggerAt = 0;
+
+  const isFocusInExamIframe = () => {
+    const active = document.activeElement;
+    return Boolean(active && (active.tagName === 'IFRAME' || (iframeRef?.current && active === iframeRef.current)));
+  };
+
+  const trigger = (type, reason) => {
+    if (stopped || document.hidden) return;
+    const now = Date.now();
+    if (overlayActive && now - lastTriggerAt < 2500) return;
+    overlayActive = true;
+    lastTriggerAt = now;
+    onOverlayDetected?.({ type, reason });
+  };
+
+  const clearIfFocused = () => {
+    if (stopped || !overlayActive) return;
+    if (!document.hidden && (document.hasFocus() || isFocusInExamIframe())) {
+      overlayActive = false;
+      onOverlayCleared?.();
+    }
+  };
+
+  // 1. Detect Picture-in-Picture (PiP) & Document PiP floating windows
+  const checkPiP = () => {
+    if (stopped) return;
+    try {
+      if (document.pictureInPictureElement) {
+        document.exitPictureInPicture?.().catch(() => {});
+        trigger(
+          'pip_floating_detected',
+          'Terdeteksi jendela video Picture-in-Picture (layar mengambang) di atas halaman ujian.'
+        );
+        return;
+      }
+      if (window.documentPictureInPicture?.window) {
+        try {
+          window.documentPictureInPicture.window.close();
+        } catch {}
+        trigger(
+          'pip_floating_detected',
+          'Terdeteksi jendela aplikasi mengambang (Document Picture-in-Picture) di atas halaman ujian.'
+        );
+      }
+    } catch {}
+  };
+
+  const onEnterPiP = () => checkPiP();
+
+  // 2. Detect notification shade pull-down, heads-up notification tap, or chat bubble overlay stealing focus
+  const onWindowBlur = () => {
+    setTimeout(() => {
+      if (stopped || document.hidden) return;
+      if (isFocusInExamIframe()) return;
+      if (!document.hasFocus()) {
+        trigger(
+          'notification_bubble_overlay',
+          'Jendela ujian kehilangan fokus saat layar masih terlihat (indikasi menarik laci notifikasi, mengetuk notifikasi/bubble chat, atau membuka layar mengambang).'
+        );
+      }
+    }, 140);
+  };
+
+  // 3. Android/iOS touch hijack: when a floating chat bubble or heads-up banner intercepts a touch gesture
+  const onTouchCancel = () => {
+    setTimeout(() => {
+      if (stopped || document.hidden || isFocusInExamIframe()) return;
+      if (!document.hasFocus()) {
+        trigger(
+          'notification_bubble_overlay',
+          'Sentuhan terputus oleh overlay sistem (indikasi bubble chat, notifikasi melayang, atau laci notifikasi).'
+        );
+      }
+    }, 180);
+  };
+
+  // 4. Periodic focus & PiP verification (catches lingering chat bubbles / floating windows opened on top)
+  const poll = setInterval(() => {
+    if (stopped || document.hidden) return;
+    checkPiP();
+    if (!document.hasFocus() && !isFocusInExamIframe()) {
+      trigger(
+        'notification_bubble_overlay',
+        'Fokus layar ujian tertahan di luar aplikasi (indikasi bubble chat aktif, pop-up notifikasi, atau jendela mengambang di atas layar).'
+      );
+    }
+  }, 1100);
+
+  const onWindowFocus = () => clearIfFocused();
+  const onPointerDown = () => {
+    if (overlayActive && document.hasFocus()) clearIfFocused();
+  };
+
+  document.addEventListener('enterpictureinpicture', onEnterPiP, true);
+  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('focus', onWindowFocus);
+  window.addEventListener('touchcancel', onTouchCancel, { passive: true });
+  window.addEventListener('pointerdown', onPointerDown, { passive: true });
+
+  return () => {
+    stopped = true;
+    clearInterval(poll);
+    document.removeEventListener('enterpictureinpicture', onEnterPiP, true);
+    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('focus', onWindowFocus);
+    window.removeEventListener('touchcancel', onTouchCancel);
+    window.removeEventListener('pointerdown', onPointerDown);
+  };
+}

@@ -902,6 +902,7 @@ export function SettingsTab({ onConfigUpdated }) {
     violation_limit_action: 'lock_and_logout',
     enable_fullscreen_lock: '1',
     enable_anti_split_screen: '1',
+    enable_anti_notification_bubble: '1',
     enable_anti_screenshot: '1',
     enable_anti_copy_paste: '1',
     enable_anti_devtools: '1',
@@ -930,6 +931,7 @@ export function SettingsTab({ onConfigUpdated }) {
       violation_limit_action: s.violation_limit_action || 'lock_and_logout',
       enable_fullscreen_lock: s.enable_fullscreen_lock ?? '1',
       enable_anti_split_screen: s.enable_anti_split_screen ?? '1',
+      enable_anti_notification_bubble: s.enable_anti_notification_bubble ?? '1',
       enable_anti_screenshot: s.enable_anti_screenshot ?? '1',
       enable_anti_copy_paste: s.enable_anti_copy_paste ?? '1',
       enable_anti_devtools: s.enable_anti_devtools ?? '1',
@@ -1064,6 +1066,11 @@ export function SettingsTab({ onConfigUpdated }) {
       key: 'enable_anti_split_screen',
       title: 'Anti Split-Screen & Floating Window',
       desc: 'Deteksi layar terbagi / jendela diperkecil di Android, Tablet & Desktop, lalu memburamkan soal & mengunci layar.',
+    },
+    {
+      key: 'enable_anti_notification_bubble',
+      title: 'Anti Notifikasi, Bubble Chat & Layar Mengambang (PiP / Overlay)',
+      desc: 'Mendeteksi tarikan laci notifikasi, ketukan pop-up notifikasi, bubble chat (WhatsApp/Messenger/Telegram), dan jendela Picture-in-Picture, lalu menyembunyikan soal & mencatat pelanggaran.',
     },
     {
       key: 'enable_anti_screenshot',

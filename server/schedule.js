@@ -18,9 +18,11 @@ export function evaluateExamSchedule(exam, nowMs = Date.now()) {
   const startMs = parseSchoolDateTimeMs(exam.exam_date, exam.start_time, false);
   const endMs = parseSchoolDateTimeMs(exam.exam_date, exam.end_time, true);
   const autoEnabled = Boolean(exam.auto_start_schedule);
+  const examMode = autoEnabled ? 'scheduled' : exam.is_active ? 'active' : 'inactive';
 
   if (Number.isNaN(startMs) || Number.isNaN(endMs)) {
     return {
+      exam_mode: examMode,
       auto_start_schedule: autoEnabled,
       schedule_status: exam.is_active ? 'live' : 'ended',
       starts_in_seconds: 0,
@@ -54,6 +56,7 @@ export function evaluateExamSchedule(exam, nowMs = Date.now()) {
     : Boolean(exam.is_active);
 
   return {
+    exam_mode: examMode,
     auto_start_schedule: autoEnabled,
     schedule_status,
     starts_in_seconds,
