@@ -1,12 +1,13 @@
-import { db, initSchema } from './db.js';
+import { db, getSetting, initSchema, setSetting } from './db.js';
 import { hashPassword } from './security.js';
 
 export function seedDatabase({ force = false } = {}) {
   initSchema();
 
-  // 1. Seed default Admin account
-  const existingAdmin = db.prepare('SELECT id FROM admins WHERE username = ?').get('admin');
-  if (!existingAdmin) {
+  // 1. Seed default Admin accounts ONLY when admins table is completely empty (0 rows)
+  // This ensures renaming/deleting the default 'admin' account is NEVER overwritten on app updates!
+  const adminCount = db.prepare('SELECT COUNT(*) as c FROM admins').get().c;
+  if (adminCount === 0) {
     db.prepare(`
       INSERT INTO admins (username, password_hash, full_name, role)
       VALUES (?, ?, ?, ?)
@@ -18,10 +19,19 @@ export function seedDatabase({ force = false } = {}) {
     `).run('proktor', hashPassword('proktor123'), 'Proktor Ujian Ruang 1', 'proktor');
   }
 
-  // Only seed sample school data if classes table is empty (or force)
-  const classCount = db.prepare('SELECT COUNT(*) as c FROM classes').get().c;
-  if (classCount > 0 && !force) {
-    return { seeded: false, message: 'Database sudah memiliki data awal.' };
+  // Never overwrite or re-seed sample school data once initial seed has already run
+  // or if ANY user data already exists in the database!
+  const alreadySeeded = getSetting('initial_seed_completed', '') === '1';
+  const existingCounts =
+    db.prepare('SELECT COUNT(*) as c FROM classes').get().c +
+    db.prepare('SELECT COUNT(*) as c FROM students').get().c +
+    db.prepare('SELECT COUNT(*) as c FROM teachers').get().c +
+    db.prepare('SELECT COUNT(*) as c FROM subjects').get().c +
+    db.prepare('SELECT COUNT(*) as c FROM exams').get().c;
+
+  if ((alreadySeeded || existingCounts > 0) && !force) {
+    if (!alreadySeeded) setSetting('initial_seed_completed', '1');
+    return { seeded: false, message: 'Database sudah memiliki data; data pengguna tetap dipertahankan.' };
   }
 
   // 2. Seed Classes
@@ -202,6 +212,7 @@ export function seedDatabase({ force = false } = {}) {
     }
   }
 
+  setSetting('initial_seed_completed', '1');
   return { seeded: true, message: 'Data awal SMA KHAIRUL ULUM berhasil dibuat.' };
 }
 

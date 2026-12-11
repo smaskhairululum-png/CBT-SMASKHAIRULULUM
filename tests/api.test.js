@@ -774,10 +774,33 @@ async function runTests() {
   assert.equal(bulkUnblk.data.updated, 2);
   console.log('✓ 20. Student exam block/lock (single & bulk), 403 rejection, status filter & unblock passed');
 
+  // 21. Storage persistence info + Full Database Backup Export & Restore
+  const settingsWithStorage = await req('/api/admin/settings', { headers: adminHeaders });
+  assert.equal(settingsWithStorage.status, 200);
+  assert.ok(settingsWithStorage.data.storage && settingsWithStorage.data.storage.db_path);
+
+  const exportRes = await fetch(`${BASE}/api/admin/backup/export`, { headers: adminHeaders });
+  assert.equal(exportRes.status, 200);
+  const backupJson = await exportRes.json();
+  assert.equal(backupJson.app, 'PORTAL_UJIAN_ONLINE');
+  assert.ok(Array.isArray(backupJson.tables.students) && backupJson.tables.students.length > 0);
+  assert.ok(Array.isArray(backupJson.tables.exams) && backupJson.tables.exams.length > 0);
+
+  // Restore the exported snapshot cleanly and verify counts match
+  const restoreRes = await req('/api/admin/backup/restore', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: backupJson,
+  });
+  assert.equal(restoreRes.status, 200);
+  assert.equal(restoreRes.data.ok, true);
+  assert.equal(restoreRes.data.counts.students, backupJson.tables.students.length);
+  console.log('✓ 21. Storage persistence status & full JSON backup export/restore passed');
+
   // Clean up test session (if still exists)
   await req(`/api/admin/sessions/${sessionId}`, { method: 'DELETE', headers: adminHeaders });
 
-  console.log('\nALL 20 STUDENT-BLOCK, BULK-RESET, PER-EXAM SECURITY, AUTO-SCHEDULE & CBT API TESTS PASSED!');
+  console.log('\nALL 21 BACKUP/RESTORE, STUDENT-LOCK, BULK-RESET, PER-EXAM SECURITY & CBT API TESTS PASSED!');
 }
 
 runTests().catch((err) => {

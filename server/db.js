@@ -7,10 +7,32 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
-const DATA_DIR = path.join(ROOT_DIR, 'data');
-const DB_PATH = process.env.DB_PATH || path.join(DATA_DIR, 'portal_ujian.db');
+const RAILWAY_VOLUME = (process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
+const DATA_DIR = (process.env.DATA_DIR || '').trim() || RAILWAY_VOLUME || path.join(ROOT_DIR, 'data');
+const DB_PATH = (process.env.DB_PATH || '').trim() || path.join(DATA_DIR, 'portal_ujian.db');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+export function getStorageInfo() {
+  const isRailway = Boolean(
+    process.env.RAILWAY_ENVIRONMENT ||
+      process.env.RAILWAY_PROJECT_ID ||
+      process.env.RAILWAY_SERVICE_ID ||
+      process.env.RAILWAY_STATIC_URL
+  );
+  const volumeMounted = Boolean(RAILWAY_VOLUME || process.env.DATA_DIR || process.env.DB_PATH);
+  return {
+    is_railway: isRailway,
+    volume_mounted: volumeMounted,
+    volume_mount_path: RAILWAY_VOLUME || '',
+    data_dir: DATA_DIR,
+    db_path: DB_PATH,
+    uploads_dir: UPLOADS_DIR,
+    persistent: !isRailway || volumeMounted,
+  };
+}
 
 export const db = new DatabaseSync(DB_PATH);
 
@@ -354,4 +376,4 @@ export function logActivity(actorType, actorId, action, details = '', ipAddress 
   }
 }
 
-export { DB_PATH, ROOT_DIR };
+export { DB_PATH, DATA_DIR, UPLOADS_DIR, ROOT_DIR };

@@ -8,9 +8,11 @@ import {
   getAllSettings,
   getEffectiveExamSecurityConfig,
   getSetting,
+  getStorageInfo,
   logActivity,
   ROOT_DIR,
   setSetting,
+  UPLOADS_DIR,
 } from '../db.js';
 import {
   generateToken,
@@ -25,7 +27,6 @@ import { evaluateExamSchedule, syncAutoScheduledExams } from '../schedule.js';
 import { processGoogleFormVerification } from './webhook.js';
 
 const router = Router();
-const UPLOADS_DIR = path.join(ROOT_DIR, 'data', 'uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 const upload = multer({
@@ -1696,9 +1697,143 @@ router.get('/settings', requireAdmin, (req, res) => {
   const baseUrl = `${req.protocol}://${req.get('host')}`;
   res.json({
     settings,
+    storage: getStorageInfo(),
     webhook_endpoint: `${baseUrl}/api/webhook/google-forms`,
     apps_script_code: generateAppsScriptCode(`${baseUrl}/api/webhook/google-forms`, settings.webhook_secret),
   });
+});
+
+// ==================== DATABASE BACKUP & RESTORE (DATA PRESERVATION) ====================
+
+router.get('/backup/export', requireAdmin, requireAdminManager, (req, res) => {
+  const settingsRows = db.prepare('SELECT key, value FROM settings').all();
+  const appLogo = getSetting('app_logo', '');
+  let logoAsset = null;
+  if (appLogo.startsWith('/uploads/')) {
+    const filePath = path.join(UPLOADS_DIR, path.basename(appLogo));
+    try {
+      if (fs.existsSync(filePath)) {
+        logoAsset = {
+          filename: path.basename(appLogo),
+          data_base64: fs.readFileSync(filePath).toString('base64'),
+        };
+      }
+    } catch {}
+  }
+
+  const backup = {
+    version: 1,
+    exported_at: new Date().toISOString(),
+    app: 'PORTAL_UJIAN_ONLINE',
+    tables: {
+      settings: settingsRows,
+      classes: db.prepare('SELECT * FROM classes').all(),
+      teachers: db.prepare('SELECT * FROM teachers').all(),
+      subjects: db.prepare('SELECT * FROM subjects').all(),
+      students: db.prepare('SELECT * FROM students').all(),
+      exams: db.prepare('SELECT * FROM exams').all(),
+      exam_classes: db.prepare('SELECT * FROM exam_classes').all(),
+      admins: db.prepare('SELECT * FROM admins').all(),
+      exam_sessions: db.prepare('SELECT * FROM exam_sessions').all(),
+      violations: db.prepare('SELECT * FROM violations').all(),
+      submission_verifications: db.prepare('SELECT * FROM submission_verifications').all(),
+    },
+    logo_asset: logoAsset,
+  };
+
+  logActivity('admin', req.admin.id, 'database_backup_exported', {}, getClientIp(req));
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="backup-portal-ujian-${stamp}.json"`);
+  res.send(JSON.stringify(backup, null, 2));
+});
+
+router.post('/backup/restore', requireAdmin, requireAdminManager, (req, res) => {
+  const payload = req.body;
+  if (!payload || payload.app !== 'PORTAL_UJIAN_ONLINE' || !payload.tables || typeof payload.tables !== 'object') {
+    return res.status(400).json({ error: 'Format file backup tidak valid. Gunakan file .json hasil Download Backup dari Portal Ujian ini.' });
+  }
+
+  const t = payload.tables;
+  const requiredArrays = ['classes', 'teachers', 'subjects', 'students', 'exams'];
+  for (const key of requiredArrays) {
+    if (!Array.isArray(t[key])) {
+      return res.status(400).json({ error: `File backup tidak lengkap (bagian "${key}" hilang).` });
+    }
+  }
+
+  const restoreTable = (tableName, rows) => {
+    db.exec(`DELETE FROM ${tableName}`);
+    if (!Array.isArray(rows) || !rows.length) return 0;
+    const validCols = new Set(db.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name));
+    let count = 0;
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const cols = Object.keys(row).filter((k) => validCols.has(k));
+      if (!cols.length) continue;
+      const placeholders = cols.map(() => '?').join(',');
+      db.prepare(`INSERT OR REPLACE INTO ${tableName} (${cols.join(',')}) VALUES (${placeholders})`).run(
+        ...cols.map((c) => row[c])
+      );
+      count++;
+    }
+    return count;
+  };
+
+  try {
+    db.exec('PRAGMA foreign_keys = OFF;');
+    db.exec('BEGIN IMMEDIATE;');
+
+    const counts = {
+      classes: restoreTable('classes', t.classes),
+      teachers: restoreTable('teachers', t.teachers),
+      subjects: restoreTable('subjects', t.subjects),
+      students: restoreTable('students', t.students),
+      exams: restoreTable('exams', t.exams),
+      exam_classes: restoreTable('exam_classes', t.exam_classes || []),
+      exam_sessions: restoreTable('exam_sessions', t.exam_sessions || []),
+      violations: restoreTable('violations', t.violations || []),
+      submission_verifications: restoreTable('submission_verifications', t.submission_verifications || []),
+    };
+
+    if (Array.isArray(t.settings) && t.settings.length) {
+      restoreTable('settings', t.settings);
+    }
+    setSetting('initial_seed_completed', '1');
+
+    if (Array.isArray(t.admins) && t.admins.length) {
+      restoreTable('admins', t.admins);
+    }
+
+    db.exec('COMMIT;');
+    db.exec('PRAGMA foreign_keys = ON;');
+
+    // Restore custom uploaded logo file if included in backup
+    if (payload.logo_asset?.filename && payload.logo_asset?.data_base64) {
+      try {
+        const safeName = path.basename(payload.logo_asset.filename).replace(/[^a-zA-Z0-9._-]/g, '');
+        if (safeName) {
+          fs.writeFileSync(path.join(UPLOADS_DIR, safeName), Buffer.from(payload.logo_asset.data_base64, 'base64'));
+        }
+      } catch {}
+    }
+
+    broadcastAllStudents('security_config_updated', { updated: true });
+    broadcastAdmin('session_updated', { restored: true });
+    logActivity('admin', req.admin.id, 'database_backup_restored', counts, getClientIp(req));
+
+    res.json({
+      ok: true,
+      counts,
+      message: `Backup berhasil dipulihkan! (${counts.classes} kelas, ${counts.students} siswa, ${counts.teachers} guru, ${counts.exams} ujian).`,
+    });
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+      db.exec('PRAGMA foreign_keys = ON;');
+    } catch {}
+    res.status(500).json({ error: 'Gagal memulihkan backup: ' + err.message });
+  }
 });
 
 router.put('/settings', requireAdmin, (req, res) => {

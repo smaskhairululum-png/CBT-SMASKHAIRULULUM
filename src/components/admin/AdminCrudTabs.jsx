@@ -487,20 +487,20 @@ export function StudentsTab({ classes, onDataChanged }) {
               disabled={bulkBlocking}
               onClick={openBlockModalBulk}
               className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-60"
-              title="Blokir / kunci semua siswa terpilih agar tidak dapat mengikuti ujian"
+              title="Kunci / blokir semua siswa terpilih agar tidak dapat mengikuti ujian"
             >
               <Lock className="w-3.5 h-3.5" />
-              <span>Blokir Terpilih ({selectedIds.length})</span>
+              <span>Kunci Ujian ({selectedIds.length})</span>
             </button>
             <button
               type="button"
               disabled={bulkBlocking}
               onClick={handleBulkUnblockStudents}
               className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow cursor-pointer disabled:opacity-60"
-              title="Buka blokir ujian untuk semua siswa terpilih"
+              title="Buka kunci ujian untuk semua siswa terpilih"
             >
               <Unlock className="w-3.5 h-3.5" />
-              <span>Buka Blokir ({selectedIds.length})</span>
+              <span>Buka Kunci ({selectedIds.length})</span>
             </button>
             <button
               type="button"
@@ -597,11 +597,11 @@ export function StudentsTab({ classes, onDataChanged }) {
                           {s.is_blocked_exam ? (
                             <>
                               <span
-                                title={s.block_reason || 'Diblokir dari ujian oleh Admin'}
+                                title={s.block_reason || 'Dikunci dari ujian oleh Admin'}
                                 className="px-2 py-0.5 rounded-full text-[11px] font-bold border bg-purple-500/20 text-purple-200 border-purple-500/50 inline-flex items-center gap-1"
                               >
                                 <Ban className="w-3 h-3" />
-                                <span>DIBLOKIR UJIAN</span>
+                                <span>DIKUNCI (TIDAK IKUT UJIAN)</span>
                               </span>
                               {s.block_reason && (
                                 <p className="text-[10px] text-purple-300/90 max-w-[200px] truncate" title={s.block_reason}>
@@ -635,20 +635,20 @@ export function StudentsTab({ classes, onDataChanged }) {
                             type="button"
                             onClick={() => handleUnblockSingle(s)}
                             className="px-2.5 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/45 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                            title="Buka blokir agar siswa bisa ikut ujian lagi"
+                            title="Buka kunci agar siswa bisa ikut ujian lagi"
                           >
                             <Unlock className="w-3 h-3" />
-                            <span>Buka Blokir</span>
+                            <span>Buka Kunci</span>
                           </button>
                         ) : (
                           <button
                             type="button"
                             onClick={() => openBlockModalSingle(s)}
                             className="px-2.5 py-1 rounded-lg bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/45 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                            title="Blokir / kunci siswa agar tidak diikutkan ujian"
+                            title="Kunci / blokir siswa agar tidak bisa mengikuti ujian"
                           >
                             <Lock className="w-3 h-3" />
-                            <span>Blokir</span>
+                            <span>Kunci Ujian</span>
                           </button>
                         )}
                         {s.is_locked_violation && (

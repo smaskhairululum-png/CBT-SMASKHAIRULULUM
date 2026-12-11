@@ -24,11 +24,14 @@ import {
   Upload,
   ListChecks,
   Trash2,
+  Database,
+  Download,
 } from 'lucide-react';
 import {
   apiRequest,
   EXAM_STATUS_META,
   formatDateTimeID,
+  getAdminToken,
   getViolationExplanation,
   SUBMISSION_STATUS_META,
   VIOLATION_TYPE_LABELS,
@@ -909,6 +912,8 @@ export function SettingsTab({ onConfigUpdated }) {
   const [copied, setCopied] = useState('');
   const [msg, setMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const backupInputRef = useRef(null);
 
   async function load() {
     const res = await apiRequest('/api/admin/settings', { tokenType: 'admin' });
@@ -1003,6 +1008,44 @@ export function SettingsTab({ onConfigUpdated }) {
     await load();
   }
 
+  function handleDownloadBackup() {
+    const token = getAdminToken();
+    window.open(`/api/admin/backup/export?token=${encodeURIComponent(token)}`, '_blank');
+  }
+
+  async function handleRestoreBackup(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (
+      !window.confirm(
+        `Pulihkan seluruh data dari file backup "${file.name}"? Data saat ini akan diganti dengan isi file backup tersebut.`
+      )
+    ) {
+      e.target.value = '';
+      return;
+    }
+    setMsg('');
+    setErrMsg('');
+    setRestoringBackup(true);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await apiRequest('/api/admin/backup/restore', {
+        method: 'POST',
+        tokenType: 'admin',
+        body: parsed,
+      });
+      setMsg(res.message || 'Data backup berhasil dipulihkan!');
+      await load();
+      onConfigUpdated?.();
+    } catch (err) {
+      setErrMsg(err.message || 'File backup tidak valid atau gagal dipulihkan.');
+    } finally {
+      setRestoringBackup(false);
+      e.target.value = '';
+    }
+  }
+
   async function copyText(key, text) {
     await navigator.clipboard.writeText(text);
     setCopied(key);
@@ -1076,6 +1119,79 @@ export function SettingsTab({ onConfigUpdated }) {
           <span>{errMsg}</span>
         </div>
       )}
+
+      {/* Storage Persistence Status & 1-Click Backup/Restore */}
+      <div
+        className={`glass-card rounded-2xl p-5 space-y-3 border ${
+          data.storage?.persistent ? 'border-emerald-500/35' : 'border-amber-500/50 bg-amber-950/20'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Database
+              className={`w-5 h-5 shrink-0 mt-0.5 ${
+                data.storage?.persistent ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            />
+            <div>
+              <h3 className="text-sm font-bold text-white flex flex-wrap items-center gap-2">
+                <span>Penyimpanan Data Permanen &amp; Backup Database</span>
+                {data.storage?.persistent ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                    AMAN SAAT UPDATE
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-500/50">
+                    PERLU PASANG VOLUME RAILWAY
+                  </span>
+                )}
+              </h3>
+              <p className="text-xs text-slate-300 mt-1">
+                Lokasi database aktif: <code className="text-cyan-300 font-mono-timer">{data.storage?.db_path}</code>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleRestoreBackup}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={handleDownloadBackup}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Backup (.json)</span>
+            </button>
+            <button
+              type="button"
+              disabled={restoringBackup}
+              onClick={() => backupInputRef.current?.click()}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{restoringBackup ? 'Memulihkan...' : 'Pulihkan Backup (.json)'}</span>
+            </button>
+          </div>
+        </div>
+
+        {!data.storage?.persistent && (
+          <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-xs text-amber-100 leading-relaxed">
+            <strong>Penting agar data tidak hilang/berubah saat update di Railway:</strong> Server Railway Anda saat ini
+            belum mendeteksi <strong>Volume</strong>. Silakan buka <strong>Railway Dashboard</strong> &rarr; klik service
+            aplikasi Anda &rarr; tab <strong>Volumes</strong> &rarr; <strong>+ Add Volume</strong> &rarr; isi Mount Path{' '}
+            <code className="px-1.5 py-0.5 rounded bg-slate-900 text-cyan-300">/app/data</code> (atau{' '}
+            <code className="px-1.5 py-0.5 rounded bg-slate-900 text-cyan-300">/data</code> — aplikasi otomatis mendeteksi
+            path Volume Railway). Sebelum memasang volume, klik <strong>Download Backup (.json)</strong> terlebih dahulu
+            agar data yang sudah Anda ubah bisa langsung dipulihkan kembali.
+          </div>
+        )}
+      </div>
 
       <form onSubmit={saveSettings} className="space-y-5">
         {/* Identitas Portal & Logo Aplikasi Card */}

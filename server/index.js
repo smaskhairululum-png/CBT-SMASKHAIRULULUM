@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-import { initSchema, db } from './db.js';
+import { initSchema, db, UPLOADS_DIR, getStorageInfo } from './db.js';
 import { seedDatabase } from './seed.js';
 import { syncAutoScheduledExams } from './schedule.js';
 import studentRoutes from './routes/student.js';
@@ -19,7 +19,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
-const UPLOADS_DIR = path.join(ROOT_DIR, 'data', 'uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
 // Initialize SQLite schema & seed sample data on first run
@@ -63,7 +62,7 @@ app.use(
 
 app.use(cors({ origin: true, credentials: true }));
 app.use(cookieParser());
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '15mb' }));
 
 // Rate limiters on auth & webhook endpoints
 const authLimiter = rateLimit({
@@ -282,7 +281,9 @@ app.use((err, req, res, _next) => {
 });
 
 app.listen(PORT, '0.0.0.0', () => {
+  const storage = getStorageInfo();
   console.log(`PORTAL UJIAN ONLINE — SMA KHAIRUL ULUM aktif di http://localhost:${PORT}`);
+  console.log(`Penyimpanan Database: ${storage.db_path} (${storage.persistent ? 'PERMANEN' : 'SEMENTARA - PASANG VOLUME RAILWAY'})`);
   try {
     const nets = os.networkInterfaces();
     const lanIps = [];
