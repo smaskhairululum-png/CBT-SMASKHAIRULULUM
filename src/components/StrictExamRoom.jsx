@@ -86,6 +86,9 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
   const notifiedMilestonesRef = useRef(new Set());
   const internalCopyRef = useRef(false);
   const overlayGuardRef = useRef(null);
+  const finishRedirectedRef = useRef(false);
+  const iframeLoadCountRef = useRef(0);
+  const [showPostSubmitHint, setShowPostSubmitHint] = useState(false);
 
   const exam = session?.exam;
   const student = session?.student;
@@ -739,6 +742,28 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     }
   }
 
+  // Automatic direct redirect to Login page as soon as exam submission is completed (status === 'selesai')
+  useEffect(() => {
+    if (!isFinished || finishRedirectedRef.current) return;
+    finishRedirectedRef.current = true;
+    unlockExamKeyboard();
+    leaveFullscreen();
+    triggerSound('success');
+
+    const noticePayload = {
+      tone: 'success',
+      title: 'Ujian Selesai & Jawaban Google Forms Terkirim',
+      message: `Terima kasih, ${student?.full_name || 'Peserta'}. Jawaban Google Forms untuk ujian "${
+        exam?.title || 'Ujian'
+      }" telah berhasil dikirim dan tercatat di server. Anda telah dialihkan ke halaman Login.`,
+    };
+
+    const timer = setTimeout(() => {
+      onExitToLogin(noticePayload);
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [isFinished, student?.full_name, exam?.title, onExitToLogin, triggerSound]);
+
   // Countdown & automatic redirect to Login page after max-violation reset
   useEffect(() => {
     if (!resetRedirect) return;
@@ -868,7 +893,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
             </h1>
             <p className="text-sm text-slate-300 leading-relaxed">
               {isFinished
-                ? 'Sesi ujian Anda telah diselesaikan dan akses ke halaman soal telah dikunci secara permanen. Terima kasih telah mengikuti ujian dengan tertib.'
+                ? 'Jawaban Google Forms Anda telah terkirim dan dicatat di server. Mengalihkan secara langsung ke halaman Login...'
                 : isTimeout
                 ? 'Durasi ujian berdasarkan waktu server telah habis sehingga halaman soal ditutup otomatis.'
                 : session.admin_notes || 'Sesi ujian Anda telah dihentikan oleh pengawas/administrator.'}
@@ -1190,6 +1215,12 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
         <iframe
           key={session?.session_token || exam?.embed_url}
           ref={iframeRef}
+          onLoad={() => {
+            iframeLoadCountRef.current += 1;
+            if (iframeLoadCountRef.current >= 2 && isOngoing) {
+              setShowPostSubmitHint(true);
+            }
+          }}
           src={
             exam?.embed_url
               ? `${exam.embed_url}${exam.embed_url.includes('?') ? '&' : '?'}_attempt=${
@@ -1303,6 +1334,35 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
             <div className="flex-1">
               <p className="font-bold">{studentToast.title}</p>
               <p className="opacity-90 mt-0.5">{studentToast.body}</p>
+            </div>
+          </div>
+        )}
+
+        {/* Helpful Post-Submit Floating Bar (appears after iframe navigation, e.g. submitting Google Forms) */}
+        {showPostSubmitHint && isOngoing && !finishModalOpen && !needFsLock && !overlayShield && !splitScreenAlert && (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 max-w-lg w-[94%] p-3 rounded-2xl bg-emerald-950/95 border border-emerald-400/70 text-emerald-100 text-xs flex flex-wrap items-center justify-between gap-2.5 shadow-2xl backdrop-blur-xl">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Sudah selesai menekan tombol <strong>Kirim / Submit</strong> di Google Forms?</span>
+            </div>
+            <div className="flex items-center gap-1.5 ml-auto">
+              <button
+                type="button"
+                onClick={() => setShowPostSubmitHint(false)}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold cursor-pointer"
+              >
+                Belum
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPostSubmitHint(false);
+                  handleOpenFinishDialog();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold cursor-pointer"
+              >
+                Selesai &amp; Ke Halaman Login
+              </button>
             </div>
           </div>
         )}

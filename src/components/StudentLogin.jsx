@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ShieldCheck,
+  CheckCircle2,
   User,
   Hash,
   LogIn,
@@ -133,27 +134,45 @@ export default function StudentLogin({ config, notice, onDismissNotice, onLoginS
               </div>
             </div>
 
-            {notice && (
-              <div
-                role="alert"
-                className="mb-5 flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/50 text-rose-100 text-xs sm:text-sm leading-relaxed"
-              >
-                <Lock className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                <div className="flex-1 space-y-1">
-                  <p className="font-bold text-rose-300">Akun Terkunci &amp; Sesi Direset</p>
-                  <p>{notice}</p>
+            {notice && (() => {
+              const isSuccess = typeof notice === 'object' && notice?.tone === 'success';
+              const noticeTitle =
+                typeof notice === 'object'
+                  ? notice.title || (isSuccess ? 'Ujian Selesai & Terkirim' : 'Akun Terkunci & Sesi Direset')
+                  : 'Akun Terkunci & Sesi Direset';
+              const noticeText = typeof notice === 'object' ? notice.message : notice;
+              return (
+                <div
+                  role="alert"
+                  className={`mb-5 flex items-start gap-2.5 p-3.5 rounded-xl text-xs sm:text-sm leading-relaxed border ${
+                    isSuccess
+                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-100'
+                      : 'bg-rose-500/15 border-rose-500/50 text-rose-100'
+                  }`}
+                >
+                  {isSuccess ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  ) : (
+                    <Lock className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  )}
+                  <div className="flex-1 space-y-1">
+                    <p className={`font-bold ${isSuccess ? 'text-emerald-300' : 'text-rose-300'}`}>{noticeTitle}</p>
+                    <p>{noticeText}</p>
+                  </div>
+                  {onDismissNotice && (
+                    <button
+                      type="button"
+                      onClick={onDismissNotice}
+                      className={`text-xs font-bold cursor-pointer ${
+                        isSuccess ? 'text-emerald-300 hover:text-white' : 'text-rose-300 hover:text-white'
+                      }`}
+                    >
+                      &times;
+                    </button>
+                  )}
                 </div>
-                {onDismissNotice && (
-                  <button
-                    type="button"
-                    onClick={onDismissNotice}
-                    className="text-rose-300 hover:text-white text-xs font-bold cursor-pointer"
-                  >
-                    &times;
-                  </button>
-                )}
-              </div>
-            )}
+              );
+            })()}
 
             {error && (
               <div

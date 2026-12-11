@@ -70,7 +70,18 @@ export default function App() {
       if (getStudentToken()) {
         try {
           const res = await apiRequest('/api/student/session', { tokenType: 'student' });
-          if (res.session && ['sedang_berlangsung', 'terkunci_pelanggaran', 'menunggu_verifikasi', 'menunggu_konfirmasi', 'selesai', 'waktu_habis', 'dibatalkan_admin'].includes(res.session.status)) {
+          if (res.session?.status === 'selesai') {
+            setStudentToken('');
+            setLoginNotice({
+              tone: 'success',
+              title: 'Ujian Selesai & Jawaban Terkirim',
+              message: `Jawaban Google Forms untuk ujian "${res.session.exam?.title || 'Ujian'}" telah berhasil dikirim dan tercatat di server.`,
+            });
+            setView('student_login');
+            setBooting(false);
+            return;
+          }
+          if (res.session && ['sedang_berlangsung', 'terkunci_pelanggaran', 'menunggu_verifikasi', 'menunggu_konfirmasi', 'waktu_habis', 'dibatalkan_admin'].includes(res.session.status)) {
             setActiveSession(res.session);
             setStudentData(res.session.student);
             setView('exam_room');
@@ -111,7 +122,13 @@ export default function App() {
     setActiveSession(null);
     setStudentData(null);
     setAvailableExams([]);
-    setLoginNotice(typeof notice === 'string' ? notice : '');
+    if (typeof notice === 'string') {
+      setLoginNotice(notice ? { tone: 'danger', title: 'Akun Terkunci & Sesi Direset', message: notice } : '');
+    } else if (notice && typeof notice === 'object') {
+      setLoginNotice(notice);
+    } else {
+      setLoginNotice('');
+    }
     setView('student_login');
   }
 
@@ -162,11 +179,11 @@ export default function App() {
         onForceResetLogout={(reasonMsg) => {
           navigateStudentLogin(reasonMsg);
         }}
-        onExitToLogin={async () => {
+        onExitToLogin={async (noticePayload = '') => {
           try {
             await apiRequest('/api/student/logout', { method: 'POST', tokenType: 'student' });
           } catch {}
-          navigateStudentLogin('');
+          navigateStudentLogin(noticePayload);
         }}
       />
     );
