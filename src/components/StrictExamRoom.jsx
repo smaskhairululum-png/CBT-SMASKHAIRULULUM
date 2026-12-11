@@ -85,6 +85,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
   const baselineViewportRef = useRef({ width: window.innerWidth, height: window.innerHeight });
   const notifiedMilestonesRef = useRef(new Set());
   const internalCopyRef = useRef(false);
+  const overlayGuardRef = useRef(null);
 
   const exam = session?.exam;
   const student = session?.student;
@@ -362,19 +363,25 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
   useEffect(() => {
     if (!isOngoing || secCfg.enable_anti_notification_bubble === false) {
       setOverlayShield(null);
+      overlayGuardRef.current = null;
       return;
     }
-    return createNotificationBubbleGuard({
-      iframeRef,
+    const guard = createNotificationBubbleGuard({
       onOverlayDetected: ({ type, reason }) => {
-        setOverlayShield({ type, reason });
+        triggerSound('danger');
+        setOverlayShield({ type, reason, detectedAt: Date.now() });
         reportViolation(type, reason);
       },
       onOverlayCleared: () => {
         reportReturnFromViolation();
       },
     });
-  }, [isOngoing, secCfg.enable_anti_notification_bubble, reportViolation, reportReturnFromViolation]);
+    overlayGuardRef.current = guard;
+    return () => {
+      guard.destroy();
+      overlayGuardRef.current = null;
+    };
+  }, [isOngoing, secCfg.enable_anti_notification_bubble, reportViolation, reportReturnFromViolation, triggerSound]);
 
   // 6b. Strict Fullscreen Lock: Keyboard Lock API (Esc/F11), History Back-Button Trap & BeforeUnload Close Guard
   //     Locks Escape/F11/Back/Close while exam is ongoing until Google Form submission is completed!
@@ -491,13 +498,12 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     const handleBlur = () => {
       // When Anti Notifikasi/Bubble Chat guard is active, it handles blur with the richer overlay shield
       if (secCfg.enable_anti_notification_bubble !== false) return;
-      // Allow focus inside the embedded Google Forms iframe without false positives
+      // Only report when OS focus truly left the browser (clicking inside Google Forms keeps document.hasFocus() === true!)
       setTimeout(() => {
         if (document.hidden) return;
-        const active = document.activeElement;
-        if (active && (active.tagName === 'IFRAME' || active === iframeRef.current)) return;
-        reportViolation('window_blur', 'Jendela ujian kehilangan fokus (kemungkinan membuka aplikasi/overlay lain).');
-      }, 150);
+        if (document.hasFocus()) return;
+        reportViolation('window_blur', 'Jendela ujian kehilangan fokus (kemungkinan membuka notifikasi/aplikasi/overlay lain).');
+      }, 130);
     };
 
     const handleFocus = () => {
@@ -611,7 +617,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('keyup', handleKeyUp, true);
 
-    const periodicCheck = setInterval(checkSplitAndDevTools, 2500);
+    const periodicCheck = setInterval(checkSplitAndDevTools, 1200);
 
     return () => {
       clearInterval(periodicCheck);
@@ -1193,9 +1199,9 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
           }
           title={exam?.title || 'Formulir Ujian Google Forms'}
           className={`w-full h-full border-0 transition duration-200 ${
-            needFsLock
+            needFsLock || overlayShield
               ? 'invisible pointer-events-none'
-              : privacyBlur || splitScreenAlert || overlayShield
+              : privacyBlur || splitScreenAlert
               ? 'blur-xl scale-95 pointer-events-none'
               : ''
           }`}
@@ -1233,28 +1239,42 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
           </div>
         )}
 
-        {/* Anti Notifikasi, Bubble Chat & Layar Mengambang Shield */}
+        {/* Anti Notifikasi, Bubble Chat & Layar Mengambang Shield (Solid Curtain — hides questions completely) */}
         {overlayShield && !needFsLock && !splitScreenAlert && (
-          <div className="absolute inset-0 z-30 bg-slate-950/95 backdrop-blur-xl flex flex-col items-center justify-center p-6 text-center text-white">
-            <div className="max-w-md w-full glass-panel rounded-2xl p-6 border border-rose-500/50 space-y-4">
-              <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center">
+          <div className="fixed inset-0 z-[9995] bg-slate-950/98 backdrop-blur-xl flex flex-col items-center justify-center p-6 text-center text-white">
+            <div className="max-w-md w-full glass-panel rounded-2xl p-6 border border-rose-500/60 space-y-4 shadow-2xl">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/20 border border-rose-500/50 flex items-center justify-center">
                 <ShieldAlert className="w-8 h-8 text-rose-400" />
               </div>
               <div>
+                <span className="inline-block px-2.5 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/40 text-rose-300 text-[10px] font-bold uppercase tracking-wider mb-2">
+                  Pelanggaran Tercatat Otomatis
+                </span>
                 <h3 className="text-lg font-extrabold text-white">
-                  Notifikasi / Bubble Chat / Layar Mengambang Terdeteksi!
+                  Notifikasi / Bubble Chat / Aplikasi Mengambang Terdeteksi!
                 </h3>
                 <p className="text-xs text-rose-200/90 mt-2 leading-relaxed">{overlayShield.reason}</p>
               </div>
               <p className="text-[11px] text-slate-300 bg-slate-900/90 border border-slate-800 rounded-xl p-3 leading-relaxed">
-                Soal disembunyikan demi menjaga integritas ujian. Harap tutup bubble chat (WhatsApp/Telegram/Messenger),
-                jendela mengambang (PiP), dan aktifkan <strong>Mode Jangan Ganggu (Do Not Disturb)</strong>, lalu klik
-                tombol di bawah untuk melanjutkan.
+                Soal disembunyikan total selama overlay/notifikasi aktif. Dilarang menggunakan <strong>Bubble Chat</strong>{' '}
+                (WhatsApp/Telegram/Messenger), <strong>Aplikasi Mengambang</strong> (Pop-up View / Floating Window / PiP),
+                maupun membuka notifikasi. Aktifkan <strong>Mode Jangan Ganggu (DND)</strong> lalu klik tombol di bawah.
               </p>
               <button
                 type="button"
                 onClick={async () => {
+                  window.focus();
+                  if (!document.hasFocus()) {
+                    triggerSound('warning');
+                    showToast(
+                      'Overlay / Bubble Chat Masih Aktif',
+                      'Tutup terlebih dahulu bubble chat, notifikasi, atau aplikasi mengambang di layar Anda!',
+                      'danger'
+                    );
+                    return;
+                  }
                   setOverlayShield(null);
+                  overlayGuardRef.current?.reset();
                   if (exam?.require_fullscreen && !isCurrentlyFullscreen() && !needsMobileStrictFallback()) {
                     await enterFullscreen();
                   }

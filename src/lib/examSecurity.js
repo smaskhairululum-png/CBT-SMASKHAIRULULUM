@@ -146,18 +146,26 @@ export function detectSplitScreenState(baseline = null) {
   const activeScreenH = isTouch ? (isLandscape ? expectedMinW : expectedMaxW) : screenH;
 
   if (inFs) {
-    if (activeScreenW > 0 && innerW < activeScreenW * 0.72) {
+    if (activeScreenW > 0 && innerW < activeScreenW * 0.82) {
       return {
         detected: true,
         type: 'split_screen_detected',
-        reason: `Lebar jendela ujian menyusut ke ${innerW}px dari ${activeScreenW}px (indikasi split-screen).`,
+        reason: `Lebar jendela ujian menyusut ke ${innerW}px dari ${activeScreenW}px (indikasi split-screen atau jendela mengambang).`,
+      };
+    }
+    const kbOpenFs = isTouch && window.visualViewport && window.visualViewport.height < innerH * 0.85;
+    if (!kbOpenFs && activeScreenH > 400 && outerH > 0 && outerH < activeScreenH * 0.78 && innerH < activeScreenH * 0.74) {
+      return {
+        detected: true,
+        type: 'floating_window_detected',
+        reason: `Tinggi jendela ujian menyusut (${innerW}x${innerH}) saat layar penuh (indikasi aplikasi mengambang / split-screen).`,
       };
     }
     return { detected: false };
   }
 
-  // 1. iPadOS Split View / Slide Over detection (width shrinks below 80% of screen width)
-  if (isIOS && activeScreenW >= 600 && innerW < activeScreenW * 0.8) {
+  // 1. iPadOS Split View / Slide Over detection (width shrinks below 84% of screen width)
+  if (isIOS && activeScreenW >= 600 && innerW < activeScreenW * 0.84) {
     return {
       detected: true,
       type: 'split_screen_detected',
@@ -165,38 +173,38 @@ export function detectSplitScreenState(baseline = null) {
     };
   }
 
-  // 2. Android Horizontal Split-Screen / Freeform Floating Window
-  if (isAndroid && activeScreenW >= 360 && innerW < activeScreenW * 0.82) {
+  // 2. Android Horizontal Split-Screen / Freeform Floating Window (MIUI / HyperOS / Samsung Pop-up View)
+  if (isAndroid && activeScreenW >= 360 && innerW < activeScreenW * 0.86) {
     return {
       detected: true,
-      type: 'split_screen_detected',
-      reason: `Perangkat Android terdeteksi dalam mode Split-Screen / Floating Window (${innerW}x${innerH}).`,
+      type: 'floating_window_detected',
+      reason: `Perangkat Android terdeteksi dalam mode Aplikasi Mengambang (Floating Window / Pop-up View / Split-Screen: ${innerW}x${innerH}).`,
     };
   }
 
-  // 3. Android Vertical Split-Screen (distinguished from virtual keyboard by checking window.outerHeight!)
-  // Opening Android keyboard shrinks innerHeight/visualViewport while outerHeight stays near full screen height.
-  // True Android Split-Screen shrinks BOTH outerHeight AND innerHeight!
+  // 3. Android Vertical Split-Screen / Floating Pop-up Window
+  // Opening Android virtual keyboard shrinks visualViewport.height while outerHeight stays full screen.
+  // True Split-Screen or Floating App shrinks BOTH outerHeight AND innerHeight!
   if (isAndroid && activeScreenH >= 500) {
     const keyboardLikelyOpen =
       window.visualViewport && window.visualViewport.height < innerH * 0.85;
 
-    if (!keyboardLikelyOpen && outerH > 0 && outerH < activeScreenH * 0.74 && innerH < activeScreenH * 0.66) {
+    if (!keyboardLikelyOpen && outerH > 0 && outerH < activeScreenH * 0.78 && innerH < activeScreenH * 0.72) {
       return {
         detected: true,
-        type: 'split_screen_detected',
-        reason: `Perangkat Android terdeteksi dalam mode Split-Screen vertikal (${innerW}x${innerH} vs ${activeScreenW}x${activeScreenH}).`,
+        type: 'floating_window_detected',
+        reason: `Perangkat Android terdeteksi dalam mode Split-Screen / Jendela Mengambang (${innerW}x${innerH} vs ${activeScreenW}x${activeScreenH}).`,
       };
     }
   }
 
-  // 4. Desktop Horizontal Split-Screen / Floating Resized Window
+  // 4. Desktop Split-Screen / Floating Resized Window
   if (!isTouch && screenW >= 900 && screenH >= 600) {
-    if (innerW < screenW * 0.8 || outerW < screenW * 0.82 || outerH < screenH * 0.75) {
+    if (innerW < screenW * 0.84 || outerW < screenW * 0.85 || outerH < screenH * 0.78) {
       return {
         detected: true,
         type: 'floating_window_detected',
-        reason: `Jendela browser tidak penuh (${outerW}x${outerH} dari ${screenW}x${screenH}). Kembalikan ke layar penuh.`,
+        reason: `Jendela browser tidak penuh / mengambang (${outerW}x${outerH} dari ${screenW}x${screenH}). Kembalikan ke layar penuh.`,
       };
     }
   }
@@ -312,33 +320,41 @@ export function createScreenWakeLock() {
 // ==================== 7. ANTI NOTIFIKASI, BUBBLE CHAT & LAYAR MENGAMBANG ====================
 
 /**
- * Multi-layer detector for floating chat bubbles (WhatsApp/Messenger/Telegram),
- * notification shade pull-down / heads-up notification taps, Picture-in-Picture (PiP),
- * and floating overlay mini-windows while the student is inside an active exam.
+ * Hardened multi-layer detector for notifications, floating chat bubbles (WhatsApp/Messenger/Telegram),
+ * notification shade pull-down, Picture-in-Picture (PiP), and floating overlay apps while inside an exam.
+ *
+ * CRITICAL DETAIL:
+ * Per the HTML Living Standard, when a student taps inside the embedded Google Forms cross-origin <iframe>,
+ * `window` fires `blur` and `document.activeElement` becomes the <iframe>, BUT `document.hasFocus()` STAYS `true`!
+ * Conversely, when ANY notification banner/shade, Bubble Chat, Samsung Pop-up View, Xiaomi Floating Window,
+ * or another app takes OS focus — even while `document.activeElement` is still the <iframe> —
+ * `document.hasFocus()` IMMEDIATELY flips to `false`!
+ * Checking `!document.hasFocus()` (without mistakenly bypassing when activeElement is an iframe)
+ * reliably detects overlays both before AND after the student interacts with Google Forms.
  */
-export function createNotificationBubbleGuard({ iframeRef, onOverlayDetected, onOverlayCleared }) {
+export function createNotificationBubbleGuard({ onOverlayDetected, onOverlayCleared }) {
   let stopped = false;
   let overlayActive = false;
   let lastTriggerAt = 0;
 
-  const isFocusInExamIframe = () => {
-    const active = document.activeElement;
-    return Boolean(active && (active.tagName === 'IFRAME' || (iframeRef?.current && active === iframeRef.current)));
-  };
-
   const trigger = (type, reason) => {
     if (stopped || document.hidden) return;
     const now = Date.now();
-    if (overlayActive && now - lastTriggerAt < 2500) return;
+    // Avoid duplicate rapid-fire events from the exact same focus-loss moment
+    if (overlayActive && now - lastTriggerAt < 2200) return;
     overlayActive = true;
     lastTriggerAt = now;
     onOverlayDetected?.({ type, reason });
   };
 
+  const reset = () => {
+    overlayActive = false;
+    lastTriggerAt = 0;
+  };
+
   const clearIfFocused = () => {
     if (stopped || !overlayActive) return;
-    if (!document.hidden && (document.hasFocus() || isFocusInExamIframe())) {
-      overlayActive = false;
+    if (!document.hidden && document.hasFocus()) {
       onOverlayCleared?.();
     }
   };
@@ -351,7 +367,7 @@ export function createNotificationBubbleGuard({ iframeRef, onOverlayDetected, on
         document.exitPictureInPicture?.().catch(() => {});
         trigger(
           'pip_floating_detected',
-          'Terdeteksi jendela video Picture-in-Picture (layar mengambang) di atas halaman ujian.'
+          'Terdeteksi jendela video Picture-in-Picture (aplikasi mengambang) aktif di atas layar ujian.'
         );
         return;
       }
@@ -361,7 +377,7 @@ export function createNotificationBubbleGuard({ iframeRef, onOverlayDetected, on
         } catch {}
         trigger(
           'pip_floating_detected',
-          'Terdeteksi jendela aplikasi mengambang (Document Picture-in-Picture) di atas halaman ujian.'
+          'Terdeteksi jendela aplikasi mengambang (Document Picture-in-Picture) aktif di atas layar ujian.'
         );
       }
     } catch {}
@@ -369,63 +385,78 @@ export function createNotificationBubbleGuard({ iframeRef, onOverlayDetected, on
 
   const onEnterPiP = () => checkPiP();
 
-  // 2. Detect notification shade pull-down, heads-up notification tap, or chat bubble overlay stealing focus
+  // 2. Detect notification shade pull-down, heads-up notification tap, bubble chat, or floating app focus-steal
+  // Works reliably EVEN WHEN student was actively typing inside the Google Forms iframe!
   const onWindowBlur = () => {
     setTimeout(() => {
       if (stopped || document.hidden) return;
-      if (isFocusInExamIframe()) return;
       if (!document.hasFocus()) {
         trigger(
           'notification_bubble_overlay',
-          'Jendela ujian kehilangan fokus saat layar masih terlihat (indikasi menarik laci notifikasi, mengetuk notifikasi/bubble chat, atau membuka layar mengambang).'
+          'Fokus layar ujian berpindah ke luar aplikasi (terdeteksi notifikasi muncul/dibuka, tarikan laci notifikasi, bubble chat, atau aplikasi mengambang di atas ujian).'
         );
       }
-    }, 140);
+    }, 110);
   };
 
-  // 3. Android/iOS touch hijack: when a floating chat bubble or heads-up banner intercepts a touch gesture
-  const onTouchCancel = () => {
+  // 3. Android/iOS touch/pointer hijack: when a floating chat bubble, heads-up notification, or system overlay intercepts touch
+  const onGestureHijack = () => {
     setTimeout(() => {
-      if (stopped || document.hidden || isFocusInExamIframe()) return;
+      if (stopped || document.hidden) return;
       if (!document.hasFocus()) {
         trigger(
           'notification_bubble_overlay',
-          'Sentuhan terputus oleh overlay sistem (indikasi bubble chat, notifikasi melayang, atau laci notifikasi).'
+          'Sentuhan terputus oleh overlay/notifikasi sistem (terdeteksi interaksi bubble chat, pop-up notifikasi, atau aplikasi mengambang).'
         );
       }
-    }, 180);
+    }, 120);
   };
 
-  // 4. Periodic focus & PiP verification (catches lingering chat bubbles / floating windows opened on top)
+  // 4. VisualViewport width anomaly (catches floating overlay windows/sidebars shrinking viewport width on Android/iPad)
+  const onViewportChange = () => {
+    if (stopped || document.hidden || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const innerW = window.innerWidth || 0;
+    if (innerW > 320 && vv.width > 0 && vv.width < innerW * 0.85 && (vv.scale || 1) <= 1.05) {
+      trigger(
+        'floating_window_detected',
+        `Area layar ujian terpotong oleh overlay/jendela mengambang (lebar visual ${Math.round(vv.width)}px dari ${innerW}px).`
+      );
+    }
+  };
+
+  // 5. Fast 500ms focus & PiP poll (catches lingering bubble chats / floating pop-up apps / desktop overlays even without blur)
   const poll = setInterval(() => {
     if (stopped || document.hidden) return;
     checkPiP();
-    if (!document.hasFocus() && !isFocusInExamIframe()) {
+    if (!document.hasFocus()) {
       trigger(
         'notification_bubble_overlay',
-        'Fokus layar ujian tertahan di luar aplikasi (indikasi bubble chat aktif, pop-up notifikasi, atau jendela mengambang di atas layar).'
+        'Fokus layar ujian masih tertahan di luar aplikasi (bubble chat, notifikasi, atau aplikasi mengambang terdeteksi aktif di atas layar ujian).'
       );
     }
-  }, 1100);
+  }, 500);
 
   const onWindowFocus = () => clearIfFocused();
-  const onPointerDown = () => {
-    if (overlayActive && document.hasFocus()) clearIfFocused();
-  };
 
   document.addEventListener('enterpictureinpicture', onEnterPiP, true);
   window.addEventListener('blur', onWindowBlur);
   window.addEventListener('focus', onWindowFocus);
-  window.addEventListener('touchcancel', onTouchCancel, { passive: true });
-  window.addEventListener('pointerdown', onPointerDown, { passive: true });
+  window.addEventListener('touchcancel', onGestureHijack, { passive: true });
+  window.addEventListener('pointercancel', onGestureHijack, { passive: true });
+  window.visualViewport?.addEventListener('resize', onViewportChange);
 
-  return () => {
-    stopped = true;
-    clearInterval(poll);
-    document.removeEventListener('enterpictureinpicture', onEnterPiP, true);
-    window.removeEventListener('blur', onWindowBlur);
-    window.removeEventListener('focus', onWindowFocus);
-    window.removeEventListener('touchcancel', onTouchCancel);
-    window.removeEventListener('pointerdown', onPointerDown);
+  return {
+    reset,
+    destroy: () => {
+      stopped = true;
+      clearInterval(poll);
+      document.removeEventListener('enterpictureinpicture', onEnterPiP, true);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('touchcancel', onGestureHijack);
+      window.removeEventListener('pointercancel', onGestureHijack);
+      window.visualViewport?.removeEventListener('resize', onViewportChange);
+    },
   };
 }

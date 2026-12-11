@@ -435,6 +435,14 @@ export default function StudentConfirm({ config, student, exams, rules, onStartS
                         </span>
                       ))}
                   </div>
+                  {selectedExam.security_config?.enable_anti_notification_bubble !== false && (
+                    <p className="text-[11px] text-amber-200 bg-amber-500/15 border border-amber-500/35 rounded-lg p-2.5 leading-relaxed">
+                      <strong>Perhatian Sebelum Mulai:</strong> Aktifkan <strong>Mode Jangan Ganggu (DND)</strong> serta
+                      tutup seluruh <strong>Bubble Chat</strong> (WhatsApp/Telegram/Messenger) dan{' '}
+                      <strong>Aplikasi Mengambang</strong>. Notifikasi yang muncul/dibuka, bubble chat, atau layar
+                      mengambang akan otomatis dibaca sebagai <strong>PELANGGARAN</strong>.
+                    </p>
+                  )}
                 </div>
 
                 {/* Rules & Integrity Agreement */}
