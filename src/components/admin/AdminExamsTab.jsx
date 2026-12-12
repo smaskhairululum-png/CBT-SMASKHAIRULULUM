@@ -606,9 +606,12 @@ export default function AdminExamsTab({ exams, classes, teachers, subjects, onRe
                 placeholder="https://docs.google.com/forms/d/e/FORM_ID/viewform?embedded=true"
                 className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-white text-xs sm:text-sm font-mono-timer"
               />
-              <p className="text-[11px] text-slate-400 mt-1">
-                Tips: Gunakan URL lengkap <code>docs.google.com/forms/d/e/.../viewform</code> (bukan tautan pendek{' '}
-                <code>forms.gle</code>). Untuk uji coba lokal, bisa juga isi <code>/demo-form?exam={form.exam_code || 'UJN'}</code>.
+              <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                Tips: Tempel URL lengkap <code>docs.google.com/forms/d/e/.../viewform</code> (bukan tautan pendek{' '}
+                <code>forms.gle</code>) atau langsung tempel kode sematan <code>&lt;iframe src=&quot;...&quot;&gt;</code>{' '}
+                dari Google Forms. Agar Google Forms selalu tampil lancar di semua HP/Laptop siswa, disarankan menonaktifkan
+                opsi <em>Batasi ke 1 tanggapan</em> atau <em>Upload File</em> di setelan Google Forms (identitas &amp; 1x
+                pengerjaan sudah dikunci otomatis oleh Portal Ujian ini).
               </p>
             </div>
 

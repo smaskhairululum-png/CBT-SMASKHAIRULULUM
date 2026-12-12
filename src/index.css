@@ -68,8 +68,9 @@ body {
 }
 
 .exam-mobile-lock {
+  height: 100vh;
   height: 100dvh;
-  height: 100svh;
+  min-height: 100vh;
   min-height: -webkit-fill-available;
   overscroll-behavior: none;
   touch-action: manipulation;
@@ -84,6 +85,6 @@ body {
 
 .ios-iframe-scroll {
   -webkit-overflow-scrolling: touch;
-  overflow-y: auto;
+  overflow: hidden;
   overscroll-behavior: contain;
 }

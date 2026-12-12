@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -94,6 +94,8 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
   // Authorized Google Forms Account Login Grace Mode (prevents false violations during Google Sign-In!)
   const [googleAuthMode, setGoogleAuthMode] = useState(null); // { secondsLeft, autoTriggered, usesRemaining }
   const [iframeReloadNonce, setIframeReloadNonce] = useState(0);
+  const [iframeLoaded, setIframeLoaded] = useState(false);
+  const [showFormHelp, setShowFormHelp] = useState(false);
   const googleAuthRef = useRef(false);
   const autoGoogleGraceUsedRef = useRef(false);
 
@@ -102,6 +104,43 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
   const isGoogleFormExam = /docs\.google\.com|forms\.gle/i.test(
     String(exam?.embed_url || exam?.google_form_url || '')
   );
+
+  // Build clean, stable Google Forms iframe URL (never changes on 1-second timer re-renders!)
+  const iframeSrc = useMemo(() => {
+    const raw = String(exam?.embed_url || exam?.google_form_url || '').trim();
+    if (!raw) return '';
+
+    // Local demo form supports _attempt cache buster
+    if (raw.startsWith('/')) {
+      const sep = raw.includes('?') ? '&' : '?';
+      const attempt = session?.started_at ? new Date(session.started_at).getTime() : '1';
+      return `${raw}${sep}_attempt=${attempt}${iframeReloadNonce > 0 ? `&_g=${iframeReloadNonce}` : ''}`;
+    }
+
+    try {
+      const u = new URL(raw);
+      if (u.hostname.toLowerCase() === 'docs.google.com' && u.pathname.includes('/forms/')) {
+        u.pathname = u.pathname.replace(/\/forms\/u\/\d+\//i, '/forms/');
+        u.hash = '';
+        u.searchParams.delete('usp');
+        u.searchParams.set('embedded', 'true');
+        if (iframeReloadNonce > 0) {
+          u.searchParams.set('_r', String(iframeReloadNonce));
+        }
+        return u.toString();
+      }
+      if (iframeReloadNonce > 0) {
+        u.searchParams.set('_r', String(iframeReloadNonce));
+      }
+      return u.toString();
+    } catch {
+      return raw;
+    }
+  }, [exam?.embed_url, exam?.google_form_url, session?.started_at, iframeReloadNonce]);
+
+  useEffect(() => {
+    setIframeLoaded(false);
+  }, [iframeSrc]);
   const secCfg = session?.security_config || config?.security_config || {
     verification_mode: 'direct_app',
     enable_fullscreen_lock: true,
@@ -1302,8 +1341,29 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
             </span>
           </div>
 
-          {/* Quick Copy Credentials for Google Forms + Info Toggle */}
+          {/* Quick Copy Credentials for Google Forms + Reload Form + Info Toggle */}
           <div className="flex items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                iframeLoadCountRef.current = 0;
+                setIframeLoaded(false);
+                setIframeReloadNonce((n) => n + 1);
+              }}
+              title="Muat ulang formulir Google Forms jika soal belum tampil"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-700 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span className="hidden sm:inline">Muat Ulang Soal</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFormHelp((v) => !v)}
+              title="Bantuan jika formulir Google Forms tidak muncul"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 cursor-pointer"
+            >
+              <span>Soal Tidak Muncul?</span>
+            </button>
             <button
               type="button"
               onClick={() => handleCopyOfficial('nisn', student?.nisn || '')}
@@ -1365,36 +1425,83 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
             </div>
           </div>
         )}
+        {showFormHelp && (
+          <div className="mt-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2.5">
+            <p className="flex-1 min-w-[240px] leading-relaxed">
+              <strong>Jika Google Forms tampak putih / menolak terhubung:</strong> (1) Klik{' '}
+              <strong>Login Google</strong> lalu masuk ke akun Google Anda, lalu klik{' '}
+              <strong>Muat Ulang Soal</strong>. (2) Jika memakai Safari iPhone/Mode Penyamaran, pastikan cookie Google
+              diizinkan atau minta Admin menonaktifkan opsi <em>Batasi 1 tanggapan / Upload File</em> pada setelan Google
+              Forms.
+            </p>
+            <div className="flex items-center gap-2 shrink-0">
+              {isGoogleFormExam && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowFormHelp(false);
+                    enterGoogleLoginMode({ auto: false, openGoogleTab: true });
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Login Google (Aman)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  iframeLoadCountRef.current = 0;
+                  setIframeLoaded(false);
+                  setIframeReloadNonce((n) => n + 1);
+                  setShowFormHelp(false);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-bold cursor-pointer"
+              >
+                Muat Ulang Soal
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
-      {/* Main Embedded Google Forms Container with Smooth Android/iPhone Scroll & Dynamic Watermark */}
-      <main className="flex-1 min-h-0 relative bg-slate-100 ios-iframe-scroll">
+      {/* Main Embedded Google Forms Container (Full Viewport Height, Zero Sandbox Restrictions for Seamless Google Forms Rendering) */}
+      <main className="flex-1 min-h-0 relative bg-white ios-iframe-scroll">
+        {!iframeLoaded && !needFsLock && !overlayShield && !googleAuthMode && (
+          <div className="absolute inset-0 z-10 bg-slate-950/85 flex flex-col items-center justify-center gap-3 p-6 text-center text-white pointer-events-none">
+            <Loader2 className="w-9 h-9 text-cyan-400 animate-spin" />
+            <p className="text-sm font-bold">Memuat Formulir Soal Google Forms...</p>
+            <p className="text-xs text-slate-400 max-w-sm">
+              Mohon tunggu beberapa detik. Jika formulir tidak muncul, klik tombol <strong>Muat Ulang Soal</strong> atau{' '}
+              <strong>Soal Tidak Muncul?</strong> di bilah atas.
+            </p>
+          </div>
+        )}
+
         <iframe
           key={`${session?.session_token || exam?.embed_url}-${iframeReloadNonce}`}
           ref={iframeRef}
           onLoad={() => {
+            setIframeLoaded(true);
             iframeLoadCountRef.current += 1;
             if (iframeLoadCountRef.current >= 2 && isOngoing && !googleAuthRef.current) {
               setShowPostSubmitHint(true);
             }
           }}
-          src={
-            exam?.embed_url
-              ? `${exam.embed_url}${exam.embed_url.includes('?') ? '&' : '?'}_attempt=${
-                  session?.started_at ? new Date(session.started_at).getTime() : Date.now()
-                }${iframeReloadNonce > 0 ? `&_g=${iframeReloadNonce}` : ''}`
-              : ''
-          }
+          src={iframeSrc}
           title={exam?.title || 'Formulir Ujian Google Forms'}
-          className={`w-full h-full border-0 transition duration-200 ${
+          frameBorder="0"
+          marginHeight="0"
+          marginWidth="0"
+          loading="eager"
+          referrerPolicy="strict-origin-when-cross-origin"
+          allow="fullscreen; clipboard-write"
+          className={`absolute inset-0 w-full h-full border-0 bg-white transition duration-200 ${
             needFsLock || overlayShield
               ? 'invisible pointer-events-none'
               : privacyBlur || splitScreenAlert
               ? 'blur-xl scale-95 pointer-events-none'
               : ''
           }`}
-          allow="fullscreen"
-          sandbox="allow-forms allow-scripts allow-same-origin allow-popups"
         >
           Memuat formulir ujian...
         </iframe>

@@ -44,8 +44,16 @@ export function normalizeNisn(nisn) {
  * - Local mock form URL (/demo-form) for offline/local verification
  */
 export function normalizeGoogleFormEmbedUrl(rawUrl) {
-  const trimmed = String(rawUrl || '').trim();
+  let trimmed = String(rawUrl || '').trim();
   if (!trimmed) return { valid: false, error: 'URL Google Forms tidak boleh kosong.' };
+
+  // Support pasting Google Forms' full <iframe src="..."> embed HTML snippet directly!
+  if (trimmed.toLowerCase().includes('<iframe')) {
+    const srcMatch = trimmed.match(/src\s*=\s*["']([^"']+)["']/i);
+    if (srcMatch && srcMatch[1]) {
+      trimmed = srcMatch[1].trim();
+    }
+  }
 
   // Allow local demo form path for testing without internet/custom Google Form
   if (trimmed.startsWith('/demo-form')) {
@@ -72,18 +80,28 @@ export function normalizeGoogleFormEmbedUrl(rawUrl) {
   }
 
   if (host === 'docs.google.com' && parsed.pathname.includes('/forms/')) {
-    // Convert /edit to /viewform if admin pasted editor URL
-    if (parsed.pathname.endsWith('/edit')) {
-      parsed.pathname = parsed.pathname.replace(/\/edit$/, '/viewform');
-    } else if (!parsed.pathname.endsWith('/viewform')) {
+    // Strip multi-account path prefix (/forms/u/0/d/... -> /forms/d/...) so any student Google account works cleanly
+    parsed.pathname = parsed.pathname.replace(/\/forms\/u\/\d+\//i, '/forms/');
+
+    // Normalize editor/analytics/prefill URLs into clean responder /viewform URL
+    if (/\/(edit|viewanalytics|prefill|formResponse)\/?$/i.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/\/(edit|viewanalytics|prefill|formResponse)\/?$/i, '/viewform');
+    } else if (!/\/viewform\/?$/i.test(parsed.pathname)) {
       parsed.pathname = parsed.pathname.replace(/\/$/, '') + '/viewform';
+    } else {
+      parsed.pathname = parsed.pathname.replace(/\/$/, '');
     }
+
+    // Clear hash fragments (#responses, #settings) and unnecessary share tracking params
+    parsed.hash = '';
+    parsed.searchParams.delete('usp');
     parsed.searchParams.set('embedded', 'true');
     return { valid: true, embedUrl: parsed.toString(), rawUrl: trimmed };
   }
 
   // Fallback for valid https form URLs (e.g., Google Workspace custom domains or test endpoints)
   if (parsed.protocol === 'https:') {
+    parsed.hash = '';
     if (!parsed.searchParams.has('embedded')) {
       parsed.searchParams.set('embedded', 'true');
     }

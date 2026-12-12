@@ -41,7 +41,7 @@ const PORT = Number(process.env.PORT || 3000);
 // Trust Railway / reverse proxy headers (HTTPS & real client IP for rate limiter)
 app.set('trust proxy', 1);
 
-// Security headers (allowing Google Forms iframe embeds & same-origin demo form)
+// Security headers (configured for seamless Google Forms iframe embedding & OAuth popups)
 app.use(
   helmet({
     contentSecurityPolicy: {
@@ -51,12 +51,23 @@ app.use(
         styleSrc: ["'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'data:'],
         imgSrc: ["'self'", 'data:', 'https:', 'blob:'],
-        frameSrc: ["'self'", 'https://docs.google.com', 'https://forms.gle', 'https://*.googleusercontent.com'],
+        frameSrc: [
+          "'self'",
+          'https://docs.google.com',
+          'https://*.google.com',
+          'https://forms.gle',
+          'https://*.googleusercontent.com',
+          'https://*.gstatic.com',
+          'https:',
+        ],
         connectSrc: ["'self'"],
         frameAncestors: ["'self'"],
       },
     },
     crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: false,
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
   })
 );
 

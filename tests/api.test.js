@@ -954,10 +954,43 @@ async function runTests() {
   await req(`/api/admin/sessions/${gSid}`, { method: 'DELETE', headers: adminHeaders });
   console.log('✓ 23. Google Forms login grace mode (0 false violations during Google sign-in, strict resumes after) passed');
 
+  // 24. Google Forms URL/Iframe Embed Normalization & Permissive CSP Headers Check
+  const gfCode = `GF-${Date.now().toString(36).toUpperCase()}`;
+  const gfCreate = await req('/api/admin/exams', {
+    method: 'POST',
+    headers: adminHeaders,
+    body: {
+      exam_code: gfCode,
+      title: 'Uji Embed Google Forms',
+      subject_id: 1,
+      teacher_id: 1,
+      exam_date: todayIso,
+      start_time: '00:00',
+      end_time: '23:59',
+      duration_minutes: 60,
+      google_form_url:
+        '<iframe src="https://docs.google.com/forms/u/0/d/e/1FAIpQLSfTestEmbed123/edit?usp=sf_link#responses" width="640" height="800">Loading...</iframe>',
+      exam_mode: 'active',
+      class_ids: [1],
+    },
+  });
+  assert.equal(gfCreate.status, 201);
+  assert.equal(
+    gfCreate.data.embed_url,
+    'https://docs.google.com/forms/d/e/1FAIpQLSfTestEmbed123/viewform?embedded=true'
+  );
+  await req(`/api/admin/exams/${gfCreate.data.id}`, { method: 'DELETE', headers: adminHeaders });
+
+  const homeHeadersRes = await fetch(`${BASE}/`);
+  const cspHeader = homeHeadersRes.headers.get('content-security-policy') || '';
+  assert.ok(cspHeader.includes('https://*.google.com'));
+  assert.equal(homeHeadersRes.headers.get('cross-origin-opener-policy'), null);
+  console.log('✓ 24. Google Forms <iframe/u/0/edit> URL normalization & embed-friendly CSP headers passed');
+
   // Clean up test session (if still exists)
   await req(`/api/admin/sessions/${sessionId}`, { method: 'DELETE', headers: adminHeaders });
 
-  console.log('\nALL 23 GOOGLE-LOGIN-GRACE, EXAM-MODE, ANTI-BUBBLE, BACKUP/RESTORE & CBT API TESTS PASSED!');
+  console.log('\nALL 24 GOOGLE-FORMS-EMBED, LOGIN-GRACE, EXAM-MODE, ANTI-BUBBLE & CBT API TESTS PASSED!');
 }
 
 runTests().catch((err) => {
