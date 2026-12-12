@@ -19,6 +19,11 @@ import { evaluateExamSchedule, syncAutoScheduledExams } from '../schedule.js';
 
 const router = Router();
 
+// In-memory authorized Google Forms login grace windows (keyed by session.id)
+// Prevents false violations when students sign in to Google Accounts for embedded Google Forms.
+// Strictly capped (max 3 uses per session, max 120 seconds each) and audited in activity_logs.
+const googleLoginGraceMap = new Map(); // sessionId -> { untilMs: number, count: number }
+
 function computeExamEndDateTime(exam, startedAtIso) {
   const startedMs = new Date(startedAtIso).getTime();
   const durationEndMs = startedMs + Number(exam.duration_minutes || 90) * 60 * 1000;
@@ -686,6 +691,28 @@ router.post('/exam/violation', authenticateSession, (req, res) => {
   }
 
   const { violation_type, details } = req.body || {};
+
+  // If student is inside an authorized Google Forms Account Login grace window,
+  // ignore fullscreen/tab/blur/overlay events so signing into Google Forms is NEVER flagged!
+  const grace = googleLoginGraceMap.get(session.id);
+  const googleAuthIgnoredTypes = [
+    'exit_fullscreen',
+    'page_hidden',
+    'tab_switch',
+    'window_blur',
+    'notification_bubble_overlay',
+    'split_screen_detected',
+    'floating_window_detected',
+  ];
+  if (grace && Date.now() <= grace.untilMs && googleAuthIgnoredTypes.includes(violation_type)) {
+    return res.json({
+      ignored: true,
+      google_login_grace: true,
+      violation_count: session.violation_count,
+      session: enrichSession(session),
+    });
+  }
+
   const allowedTypes = [
     'exit_fullscreen',
     'split_screen_detected',
@@ -948,6 +975,70 @@ router.post('/exam/violation', authenticateSession, (req, res) => {
         : `PERINGATAN PERTAMA (Pelanggaran ke-${newCount}): Aktivitas mencurigakan terdeteksi (${details || type}). Segera kembali ke layar penuh dan fokus pada halaman ujian.`,
     session: enrichSession(updated),
   });
+});
+
+// 5b. Authorized Google Forms Account Login Grace Mode (prevents false violations when Google Forms requires Google Sign-In)
+router.post('/exam/google-login-pause', authenticateSession, (req, res) => {
+  const session = req.examSession;
+  if (!['sedang_berlangsung', 'menunggu_konfirmasi', 'menunggu_verifikasi'].includes(session.status)) {
+    return res.status(400).json({ error: 'Sesi ujian tidak sedang berlangsung.' });
+  }
+
+  const prev = googleLoginGraceMap.get(session.id) || { untilMs: 0, count: 0 };
+  const isAuto = Boolean(req.body?.auto);
+  const MAX_GOOGLE_AUTH_USES = 3;
+
+  if (prev.untilMs > Date.now() + 5000) {
+    return res.json({
+      ok: true,
+      grace_seconds: Math.ceil((prev.untilMs - Date.now()) / 1000),
+      uses_remaining: Math.max(0, MAX_GOOGLE_AUTH_USES - prev.count),
+    });
+  }
+
+  if (prev.count >= MAX_GOOGLE_AUTH_USES) {
+    return res.status(429).json({
+      error: 'Batas izin login akun Google (maks. 3 kali per ujian) telah tercapai. Hubungi pengawas jika masih terkendala.',
+    });
+  }
+
+  const durationSec = isAuto ? 90 : 120;
+  const nextState = {
+    untilMs: Date.now() + durationSec * 1000,
+    count: prev.count + 1,
+  };
+  googleLoginGraceMap.set(session.id, nextState);
+
+  logActivity(
+    'student',
+    session.student_id,
+    'google_login_started',
+    { session_id: session.id, auto: isAuto, attempt: nextState.count, duration_seconds: durationSec },
+    getClientIp(req)
+  );
+  broadcastAdmin('student_google_login', {
+    session_id: session.id,
+    student_id: session.student_id,
+    attempt: nextState.count,
+    auto: isAuto,
+  });
+
+  res.json({
+    ok: true,
+    grace_seconds: durationSec,
+    uses_remaining: Math.max(0, MAX_GOOGLE_AUTH_USES - nextState.count),
+    message: `Mode Login Akun Google aktif selama ${durationSec} detik (tidak terbaca pelanggaran).`,
+  });
+});
+
+router.post('/exam/google-login-resume', authenticateSession, (req, res) => {
+  const session = req.examSession;
+  const prev = googleLoginGraceMap.get(session.id);
+  if (prev) {
+    googleLoginGraceMap.set(session.id, { ...prev, untilMs: 0 });
+  }
+  logActivity('student', session.student_id, 'google_login_resumed', { session_id: session.id }, getClientIp(req));
+  res.json({ ok: true, message: 'Keamanan penuh ruang ujian diaktifkan kembali.' });
 });
 
 // 6. Record Return Duration for an Open Violation

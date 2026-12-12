@@ -445,6 +445,28 @@ export default function StudentConfirm({ config, student, exams, rules, onStartS
                   )}
                 </div>
 
+                {/* Pre-Exam Google Account Login Helper (prevents needing to leave fullscreen for Google Forms Sign-In) */}
+                {/docs\.google\.com|forms\.gle/i.test(String(selectedExam.embed_url || selectedExam.google_form_url || '')) && (
+                  <div className="p-3.5 rounded-xl bg-sky-500/10 border border-sky-500/35 flex flex-wrap items-center justify-between gap-3">
+                    <div className="text-xs text-sky-100 space-y-0.5 flex-1 min-w-[220px]">
+                      <p className="font-bold text-sky-300">Persiapan Login Akun Google (Google Forms)</p>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">
+                        Jika formulir ujian mewajibkan login email Google, silakan login akun Google Anda terlebih dahulu
+                        sebelum menekan <strong>MULAI UJIAN</strong> (atau klik tombol <strong>Login Google</strong> di
+                        dalam ruang ujian) agar tidak terbaca pelanggaran.
+                      </p>
+                    </div>
+                    <a
+                      href="https://accounts.google.com/ServiceLogin?continue=https://docs.google.com/forms/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold shrink-0 transition"
+                    >
+                      Login Akun Google Dulu
+                    </a>
+                  </div>
+                )}
+
                 {/* Rules & Integrity Agreement */}
                 <div className="space-y-3">
                   <h3 className="text-sm font-bold text-white flex items-center gap-2">

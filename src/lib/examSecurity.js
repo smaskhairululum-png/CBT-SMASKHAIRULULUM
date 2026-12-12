@@ -396,7 +396,7 @@ export function createNotificationBubbleGuard({ onOverlayDetected, onOverlayClea
           'Fokus layar ujian berpindah ke luar aplikasi (terdeteksi notifikasi muncul/dibuka, tarikan laci notifikasi, bubble chat, atau aplikasi mengambang di atas ujian).'
         );
       }
-    }, 110);
+    }, 260);
   };
 
   // 3. Android/iOS touch/pointer hijack: when a floating chat bubble, heads-up notification, or system overlay intercepts touch
@@ -409,7 +409,7 @@ export function createNotificationBubbleGuard({ onOverlayDetected, onOverlayClea
           'Sentuhan terputus oleh overlay/notifikasi sistem (terdeteksi interaksi bubble chat, pop-up notifikasi, atau aplikasi mengambang).'
         );
       }
-    }, 120);
+    }, 240);
   };
 
   // 4. VisualViewport width anomaly (catches floating overlay windows/sidebars shrinking viewport width on Android/iPad)

@@ -892,10 +892,72 @@ async function runTests() {
   await req(`/api/admin/exams/${modeExamId}`, { method: 'DELETE', headers: adminHeaders });
   console.log('✓ 22. Exam 3-mode (scheduled/active/inactive) + anti notification/bubble/PiP violation passed');
 
+  // 23. Google Forms Login Grace Mode (0 violations while logging into Google Account, strict resumes after!)
+  const gStart = await req('/api/student/exam/start', {
+    method: 'POST',
+    body: {
+      student_id: fajarLogin.data.student.id,
+      nisn: '0081234505',
+      exam_id: fajarExam.id,
+      rules_accepted: true,
+      fullscreen_active: true,
+      device_fingerprint: 'test-google-login-grace',
+    },
+  });
+  assert.ok([200, 201].includes(gStart.status));
+  const gToken = gStart.data.session_token;
+  const gSid = gStart.data.session.id;
+
+  const gPause = await req('/api/student/exam/google-login-pause', {
+    method: 'POST',
+    headers: { 'X-Session-Token': gToken },
+    body: { auto: true },
+  });
+  assert.equal(gPause.status, 200);
+  assert.equal(gPause.data.ok, true);
+
+  // Fullscreen exit, page_hidden, and overlay blur during Google Login MUST be ignored (0 violations!)
+  const gV1 = await req('/api/student/exam/violation', {
+    method: 'POST',
+    headers: { 'X-Session-Token': gToken },
+    body: { violation_type: 'exit_fullscreen', details: 'Login Google popup' },
+  });
+  const gV2 = await req('/api/student/exam/violation', {
+    method: 'POST',
+    headers: { 'X-Session-Token': gToken },
+    body: { violation_type: 'page_hidden', details: 'Tab accounts.google.com' },
+  });
+  const gV3 = await req('/api/student/exam/violation', {
+    method: 'POST',
+    headers: { 'X-Session-Token': gToken },
+    body: { violation_type: 'notification_bubble_overlay', details: 'Popup login Google' },
+  });
+  assert.equal(gV1.data.ignored, true);
+  assert.equal(gV2.data.ignored, true);
+  assert.equal(gV3.data.ignored, true);
+  assert.equal(gV3.data.violation_count, 0);
+
+  // Resume normal security -> subsequent violation IS recorded!
+  const gResume = await req('/api/student/exam/google-login-resume', {
+    method: 'POST',
+    headers: { 'X-Session-Token': gToken },
+  });
+  assert.equal(gResume.status, 200);
+  const gAfter = await req('/api/student/exam/violation', {
+    method: 'POST',
+    headers: { 'X-Session-Token': gToken },
+    body: { violation_type: 'tab_switch', details: 'Pindah tab setelah login Google selesai' },
+  });
+  assert.equal(gAfter.status, 200);
+  assert.equal(gAfter.data.violation_count, 1);
+
+  await req(`/api/admin/sessions/${gSid}`, { method: 'DELETE', headers: adminHeaders });
+  console.log('✓ 23. Google Forms login grace mode (0 false violations during Google sign-in, strict resumes after) passed');
+
   // Clean up test session (if still exists)
   await req(`/api/admin/sessions/${sessionId}`, { method: 'DELETE', headers: adminHeaders });
 
-  console.log('\nALL 22 EXAM-MODE, ANTI-BUBBLE, BACKUP/RESTORE, STUDENT-LOCK & CBT API TESTS PASSED!');
+  console.log('\nALL 23 GOOGLE-LOGIN-GRACE, EXAM-MODE, ANTI-BUBBLE, BACKUP/RESTORE & CBT API TESTS PASSED!');
 }
 
 runTests().catch((err) => {

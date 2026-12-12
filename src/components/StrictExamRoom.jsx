@@ -23,6 +23,7 @@ import {
   Volume2,
   VolumeX,
   Megaphone,
+  LogIn,
 } from 'lucide-react';
 import {
   apiRequest,
@@ -90,8 +91,17 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
   const iframeLoadCountRef = useRef(0);
   const [showPostSubmitHint, setShowPostSubmitHint] = useState(false);
 
+  // Authorized Google Forms Account Login Grace Mode (prevents false violations during Google Sign-In!)
+  const [googleAuthMode, setGoogleAuthMode] = useState(null); // { secondsLeft, autoTriggered, usesRemaining }
+  const [iframeReloadNonce, setIframeReloadNonce] = useState(0);
+  const googleAuthRef = useRef(false);
+  const autoGoogleGraceUsedRef = useRef(false);
+
   const exam = session?.exam;
   const student = session?.student;
+  const isGoogleFormExam = /docs\.google\.com|forms\.gle/i.test(
+    String(exam?.embed_url || exam?.google_form_url || '')
+  );
   const secCfg = session?.security_config || config?.security_config || {
     verification_mode: 'direct_app',
     enable_fullscreen_lock: true,
@@ -145,6 +155,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
   // Report violation to backend + play alert sound + show tiered modal
   const reportViolation = useCallback(
     async (type, details) => {
+      if (googleAuthRef.current) return;
       const cur = sessionRef.current;
       if (!cur || !['sedang_berlangsung', 'menunggu_verifikasi'].includes(cur.status)) return;
 
@@ -158,6 +169,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
           tokenType: 'student',
           body: { violation_type: type, details },
         });
+        if (res.ignored) return;
         if (res.violation_id) openViolationIdRef.current = res.violation_id;
 
         // MAX VIOLATIONS REACHED -> AUTO LOCK ACCOUNT / RESET EXAM & REDIRECT TO LOGIN!
@@ -213,6 +225,97 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
       });
     } catch {}
   }, []);
+
+  // Safe Google Forms Account Login Mode (prevents false violations when Google Forms asks for Google Sign-In)
+  const enterGoogleLoginMode = useCallback(
+    async ({ auto = false, openGoogleTab = false } = {}) => {
+      if (googleAuthRef.current) return true;
+      if (auto && autoGoogleGraceUsedRef.current) return false;
+      if (auto) autoGoogleGraceUsedRef.current = true;
+
+      // Immediately pause client-side violation guards BEFORE popup/tab switches focus
+      googleAuthRef.current = true;
+      setOverlayShield(null);
+      setSplitScreenAlert(null);
+      setWarningModal(null);
+      unlockExamKeyboard();
+
+      try {
+        const res = await apiRequest('/api/student/exam/google-login-pause', {
+          method: 'POST',
+          tokenType: 'student',
+          body: { auto },
+        });
+        const graceSeconds = Number(res.grace_seconds || (auto ? 90 : 120));
+        setGoogleAuthMode({
+          secondsLeft: graceSeconds,
+          autoTriggered: auto,
+          usesRemaining: res.uses_remaining ?? 0,
+        });
+        if (openGoogleTab) {
+          window.open('https://accounts.google.com/ServiceLogin?continue=https://docs.google.com/forms/', '_blank', 'noopener');
+        }
+        return true;
+      } catch (err) {
+        googleAuthRef.current = false;
+        showToast('Izin Login Google Tidak Tersedia', err.message || 'Hubungi pengawas ujian.', 'warn');
+        return false;
+      }
+    },
+    [showToast]
+  );
+
+  const resumeFromGoogleLogin = useCallback(
+    async (reloadForm = true) => {
+      googleAuthRef.current = false;
+      setGoogleAuthMode(null);
+      setOverlayShield(null);
+      setSplitScreenAlert(null);
+      try {
+        await apiRequest('/api/student/exam/google-login-resume', {
+          method: 'POST',
+          tokenType: 'student',
+        });
+      } catch {}
+      if (reloadForm) {
+        iframeLoadCountRef.current = 0;
+        setShowPostSubmitHint(false);
+        setIframeReloadNonce((n) => n + 1);
+      }
+      overlayGuardRef.current?.reset?.();
+      if (exam?.require_fullscreen && !isCurrentlyFullscreen() && !needsMobileStrictFallback()) {
+        const ok = await enterFullscreen(document.documentElement);
+        setIsFs(ok || isCurrentlyFullscreen());
+      }
+      triggerSound('notice');
+      showToast('Login Google Selesai', 'Formulir soal dimuat ulang dan keamanan penuh ruang ujian kembali aktif.', 'info');
+    },
+    [exam?.require_fullscreen, showToast, triggerSound]
+  );
+
+  // Countdown for active Google Login Grace Mode
+  useEffect(() => {
+    if (!googleAuthMode) return;
+    if (googleAuthMode.secondsLeft <= 0) {
+      resumeFromGoogleLogin(true);
+      return;
+    }
+    const t = setTimeout(() => {
+      setGoogleAuthMode((prev) => (prev ? { ...prev, secondsLeft: prev.secondsLeft - 1 } : null));
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [googleAuthMode, resumeFromGoogleLogin]);
+
+  // Helper: detects when student clicked Google's built-in "Sign in / Masuk" link inside the Google Forms iframe
+  // on initial load so it triggers Safe Google Login Mode instead of a false violation!
+  const shouldAutoAllowGoogleSignIn = useCallback(() => {
+    if (!isGoogleFormExam || googleAuthRef.current || autoGoogleGraceUsedRef.current) return false;
+    const active = document.activeElement;
+    const cameFromGoogleIframe = Boolean(
+      active && (active.tagName === 'IFRAME' || (iframeRef.current && active === iframeRef.current))
+    );
+    return cameFromGoogleIframe && iframeLoadCountRef.current <= 1;
+  }, [isGoogleFormExam]);
 
   // 1. Server-Synced Countdown Timer + Automatic Time Reminder Notifications (15m, 5m, 1m)
   useEffect(() => {
@@ -364,13 +467,19 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
 
   // 6a. Anti Notifikasi, Bubble Chat & Layar Mengambang (Floating Overlay / PiP Guard)
   useEffect(() => {
-    if (!isOngoing || secCfg.enable_anti_notification_bubble === false) {
+    if (!isOngoing || googleAuthMode || secCfg.enable_anti_notification_bubble === false) {
       setOverlayShield(null);
       overlayGuardRef.current = null;
       return;
     }
     const guard = createNotificationBubbleGuard({
       onOverlayDetected: ({ type, reason }) => {
+        if (googleAuthRef.current) return;
+        // If student just clicked "Sign in / Masuk" inside Google Forms on initial load -> enter safe Google Login Mode!
+        if (type === 'notification_bubble_overlay' && shouldAutoAllowGoogleSignIn()) {
+          enterGoogleLoginMode({ auto: true, openGoogleTab: false });
+          return;
+        }
         triggerSound('danger');
         setOverlayShield({ type, reason, detectedAt: Date.now() });
         reportViolation(type, reason);
@@ -384,12 +493,23 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
       guard.destroy();
       overlayGuardRef.current = null;
     };
-  }, [isOngoing, secCfg.enable_anti_notification_bubble, reportViolation, reportReturnFromViolation, triggerSound]);
+  }, [
+    isOngoing,
+    googleAuthMode,
+    secCfg.enable_anti_notification_bubble,
+    shouldAutoAllowGoogleSignIn,
+    enterGoogleLoginMode,
+    reportViolation,
+    reportReturnFromViolation,
+    triggerSound,
+  ]);
 
   // 6b. Strict Fullscreen Lock: Keyboard Lock API (Esc/F11), History Back-Button Trap & BeforeUnload Close Guard
   //     Locks Escape/F11/Back/Close while exam is ongoing until Google Form submission is completed!
   useEffect(() => {
-    const strictFsLock = Boolean(isOngoing && exam?.require_fullscreen && secCfg.enable_fullscreen_lock !== false);
+    const strictFsLock = Boolean(
+      isOngoing && !googleAuthMode && exam?.require_fullscreen && secCfg.enable_fullscreen_lock !== false
+    );
     if (!strictFsLock) {
       unlockExamKeyboard();
       setKbLocked(false);
@@ -434,7 +554,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
       unlockExamKeyboard();
       setKbLocked(false);
     };
-  }, [isOngoing, exam?.require_fullscreen, secCfg.enable_fullscreen_lock, triggerSound, showToast]);
+  }, [isOngoing, googleAuthMode, exam?.require_fullscreen, secCfg.enable_fullscreen_lock, triggerSound, showToast]);
 
   // 7. Comprehensive Built-in Strict Security Engine
   //    (Fullscreen, Anti Split-Screen, Visibility, Blur, Screenshot/Print, Copy-Paste, DevTools)
@@ -444,6 +564,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     baselineViewportRef.current = { width: window.innerWidth, height: window.innerHeight };
 
     const checkSplitAndDevTools = () => {
+      if (googleAuthRef.current) return;
       if (secCfg.enable_anti_split_screen) {
         const split = detectSplitScreenState(baselineViewportRef.current);
         if (split.detected) {
@@ -469,7 +590,12 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     const handleFsChange = () => {
       const nowFs = isCurrentlyFullscreen();
       setIsFs(nowFs);
+      if (googleAuthRef.current) return;
       if (!nowFs && sessionRef.current?.exam?.require_fullscreen) {
+        if (shouldAutoAllowGoogleSignIn()) {
+          enterGoogleLoginMode({ auto: true, openGoogleTab: false });
+          return;
+        }
         setKbLocked(false);
         reportViolation(
           'exit_fullscreen',
@@ -486,7 +612,12 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     };
 
     const handleVisibility = () => {
+      if (googleAuthRef.current) return;
       if (document.hidden) {
+        if (shouldAutoAllowGoogleSignIn()) {
+          enterGoogleLoginMode({ auto: true, openGoogleTab: false });
+          return;
+        }
         reportViolation('page_hidden', 'Siswa berpindah tab browser atau beralih ke aplikasi lain.');
       } else {
         reportReturnFromViolation();
@@ -495,18 +626,28 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
 
     // Crucial for iPhone (iOS Safari) when student swipes Home / opens App Switcher / switches app
     const handlePageHide = () => {
+      if (googleAuthRef.current) return;
+      if (shouldAutoAllowGoogleSignIn()) {
+        enterGoogleLoginMode({ auto: true, openGoogleTab: false });
+        return;
+      }
       reportViolation('page_hidden', 'Siswa meninggalkan halaman ujian (beralih aplikasi / tombol Home).');
     };
 
     const handleBlur = () => {
+      if (googleAuthRef.current) return;
       // When Anti Notifikasi/Bubble Chat guard is active, it handles blur with the richer overlay shield
       if (secCfg.enable_anti_notification_bubble !== false) return;
       // Only report when OS focus truly left the browser (clicking inside Google Forms keeps document.hasFocus() === true!)
       setTimeout(() => {
-        if (document.hidden) return;
+        if (googleAuthRef.current || document.hidden) return;
         if (document.hasFocus()) return;
+        if (shouldAutoAllowGoogleSignIn()) {
+          enterGoogleLoginMode({ auto: true, openGoogleTab: false });
+          return;
+        }
         reportViolation('window_blur', 'Jendela ujian kehilangan fokus (kemungkinan membuka notifikasi/aplikasi/overlay lain).');
-      }, 130);
+      }, 240);
     };
 
     const handleFocus = () => {
@@ -546,6 +687,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
       const key = (e.key || '').toLowerCase();
 
       // Strict Fullscreen Lock: Block Escape, F11, F5, Ctrl+R, Ctrl+W, Ctrl+T, Ctrl+N
+      if (googleAuthRef.current) return;
       if (secCfg.enable_fullscreen_lock !== false && sessionRef.current?.exam?.require_fullscreen) {
         if (
           key === 'escape' ||
@@ -647,6 +789,8 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
     secCfg.enable_anti_screenshot,
     secCfg.enable_anti_copy_paste,
     secCfg.enable_anti_devtools,
+    shouldAutoAllowGoogleSignIn,
+    enterGoogleLoginMode,
     reportViolation,
     reportReturnFromViolation,
     triggerSound,
@@ -1008,7 +1152,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
   const timerWarning = remainingSeconds > 180 && remainingSeconds <= 600;
   const maxViolations = exam?.max_violations || 3;
   const iosMobileStrict = needsMobileStrictFallback();
-  const needFsLock = Boolean(exam?.require_fullscreen && !iosMobileStrict && !isFs);
+  const needFsLock = Boolean(exam?.require_fullscreen && !iosMobileStrict && !isFs && !googleAuthMode);
   const watermarkLabel = `${student?.full_name || ''} • ${student?.nisn || ''} • ${student?.class_name || ''} • ${
     config?.school_name || 'SMA KHAIRUL ULUM'
   }`;
@@ -1055,6 +1199,19 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
             >
               {soundEnabled ? <Volume2 className="w-4 h-4 text-cyan-400" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
             </button>
+
+            {isGoogleFormExam && (
+              <button
+                type="button"
+                onClick={() => enterGoogleLoginMode({ auto: false, openGoogleTab: true })}
+                title="Klik jika Google Forms meminta Login akun Google agar TIDAK terbaca pelanggaran"
+                className="px-2.5 sm:px-3 py-2 rounded-xl bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-500/50 font-bold text-[11px] sm:text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5 text-sky-300" />
+                <span className="hidden md:inline">Login Google</span>
+                <span className="md:hidden">Google</span>
+              </button>
+            )}
 
             <div
               className={`px-3 sm:px-4 py-1.5 rounded-xl border flex items-center gap-2 ${
@@ -1213,11 +1370,11 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
       {/* Main Embedded Google Forms Container with Smooth Android/iPhone Scroll & Dynamic Watermark */}
       <main className="flex-1 min-h-0 relative bg-slate-100 ios-iframe-scroll">
         <iframe
-          key={session?.session_token || exam?.embed_url}
+          key={`${session?.session_token || exam?.embed_url}-${iframeReloadNonce}`}
           ref={iframeRef}
           onLoad={() => {
             iframeLoadCountRef.current += 1;
-            if (iframeLoadCountRef.current >= 2 && isOngoing) {
+            if (iframeLoadCountRef.current >= 2 && isOngoing && !googleAuthRef.current) {
               setShowPostSubmitHint(true);
             }
           }}
@@ -1225,7 +1382,7 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
             exam?.embed_url
               ? `${exam.embed_url}${exam.embed_url.includes('?') ? '&' : '?'}_attempt=${
                   session?.started_at ? new Date(session.started_at).getTime() : Date.now()
-                }`
+                }${iframeReloadNonce > 0 ? `&_g=${iframeReloadNonce}` : ''}`
               : ''
           }
           title={exam?.title || 'Formulir Ujian Google Forms'}
@@ -1256,6 +1413,53 @@ export default function StrictExamRoom({ config, initialSession, onSessionUpdate
                 {watermarkLabel}
               </div>
             ))}
+          </div>
+        )}
+
+        {/* Authorized Google Forms Account Login Banner Overlay (0 Violations!) */}
+        {googleAuthMode && (
+          <div className="fixed inset-0 z-[9990] bg-slate-950/90 backdrop-blur-md flex flex-col items-center justify-center p-5 text-center text-white">
+            <div className="max-w-md w-full glass-panel rounded-3xl p-6 border border-sky-400/50 space-y-4 shadow-2xl">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-sky-500/20 border border-sky-400/50 flex items-center justify-center">
+                <LogIn className="w-7 h-7 text-sky-300" />
+              </div>
+              <div>
+                <span className="inline-block px-3 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold uppercase tracking-wider mb-2">
+                  Aman &bull; Tidak Dihitung Pelanggaran
+                </span>
+                <h3 className="text-lg font-extrabold text-white">Mode Login Akun Google Forms</h3>
+                <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
+                  Silakan selesaikan proses <strong>Login Akun Google</strong> pada tab atau jendela Google yang terbuka.
+                  Selama mode ini aktif, keluar layar penuh / pindah tab login Google <strong>tidak terbaca pelanggaran</strong>.
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-sky-200 font-semibold">
+                Sisa waktu izin login Google:{' '}
+                <span className="font-mono-timer text-base text-white">{formatTimer(googleAuthMode.secondsLeft)}</span>
+              </div>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    window.open(
+                      'https://accounts.google.com/ServiceLogin?continue=https://docs.google.com/forms/',
+                      '_blank',
+                      'noopener'
+                    )
+                  }
+                  className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-200 border border-sky-500/40 text-xs font-bold cursor-pointer"
+                >
+                  Buka Halaman Login Google (Jika Belum Terbuka)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => resumeFromGoogleLogin(true)}
+                  className="w-full py-3 rounded-xl bg-gradient-to-r from-emerald-500 to-cyan-600 hover:from-emerald-400 hover:to-cyan-500 text-white text-xs sm:text-sm font-extrabold cursor-pointer"
+                >
+                  Sudah Login Google &rarr; Muat Ulang Soal &amp; Lanjutkan Ujian
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
